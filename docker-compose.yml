@@ -1,0 +1,49 @@
+# One-command reproduction: PostgreSQL + qra on a private Docker network.
+#   docker compose up -d db
+#   docker compose run --rm qra qra init-db
+#   docker compose run --rm qra qra ingest --tickers SPY QQQ --start 2025-01-01 --end 2026-01-01
+#   docker compose run --rm qra qra report --tickers SPY QQQ --weights 0.5 0.5 --benchmark SPY --start 2025-09-15 --end 2025-12-31 --expected-days 75
+#   docker compose down        (add -v to also delete the database volume)
+
+services:
+  db:
+
+    image: postgres:16
+    environment:
+
+      POSTGRES_DB: quant_lab
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: ${PGPASSWORD}
+
+    ports: 
+      - "5433:5432"
+
+    volumes: 
+      - postgresqltest:/var/lib/postgresql/data
+      
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+
+  qra:
+
+    build: .
+
+    environment:
+      PGHOST: db
+      PGPORT: 5432
+      PGDATABASE: quant_lab
+      PGUSER: user
+      PGPASSWORD: ${PGPASSWORD}
+
+    depends_on: 
+      db:
+        condition: service_healthy
+        
+
+
+volumes: 
+  postgresqltest:

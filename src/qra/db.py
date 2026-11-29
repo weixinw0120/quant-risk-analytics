@@ -9,12 +9,10 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterable, Sequence
-from pathlib import Path
+from importlib.resources import files
 
 import pandas as pd
 import psycopg
-
-SCHEMA_SQL = Path(__file__).resolve().parents[2] / "sql" / "schema.sql"
 
 QUOTE_COLUMNS = [
     "trade_date", "ticker", "open", "high", "low", "close",
@@ -39,7 +37,7 @@ def connect() -> psycopg.Connection:
 
 
 def init_schema(conn: psycopg.Connection) -> None:
-    conn.execute(SCHEMA_SQL.read_text(encoding="utf-8"))
+    conn.execute(files("qra").joinpath("schema.sql").read_text(encoding="utf-8"))
 
 
 def upsert_quotes(conn: psycopg.Connection, rows: Iterable[Sequence]) -> int:

@@ -78,7 +78,7 @@ src/qra/
   ingest.py     Yahoo Finance download -> DB rows
   report.py     performance table
   cli.py        `qra` command
-sql/schema.sql  table definition with primary key and price constraints
+  schema.sql  table definition with primary key and price constraints
 tests/          offline unit tests (pytest)
 ```
 
