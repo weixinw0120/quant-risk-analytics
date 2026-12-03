@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterable, Sequence
+from datetime import date
 from importlib.resources import files
 
 import pandas as pd
@@ -63,6 +64,60 @@ def load_quotes(conn: psycopg.Connection, tickers: Sequence[str], start: str, en
     quotes = pd.DataFrame(cur.fetchall(), columns=QUOTE_COLUMNS)
     quotes["trade_date"] = pd.to_datetime(quotes["trade_date"])
     return quotes
+
+
+def upsert_security(conn: psycopg.Connection, security_id: str, name: str) -> None:
+    """Insert a security, or update its name if the id already exists."""
+    upsert_security_sql = """
+    INSERT INTO security_master (security_id, name)
+    VALUES (%s, %s)
+    ON CONFLICT (security_id) DO UPDATE SET name = EXCLUDED.name
+    """
+    with conn.cursor() as cur:
+        cur.execute(upsert_security_sql, (security_id, name))
+
+
+def add_ticker(
+    conn: psycopg.Connection,
+    security_id: str,
+    ticker: str,
+    valid_from: date,
+    valid_to: date | None = None,
+) -> None:
+    """Record that security_id traded as ticker over [valid_from, valid_to)."""
+    add_ticker_sql = """
+    INSERT INTO ticker_history (security_id, ticker, valid_from, valid_to)
+    VALUES (%s, %s, %s, %s)
+    ON CONFLICT (security_id, valid_from) DO UPDATE SET
+        ticker = EXCLUDED.ticker,
+        valid_to = EXCLUDED.valid_to
+    """
+    with conn.cursor() as cur:
+        cur.execute(add_ticker_sql, (security_id, ticker, valid_from, valid_to))
+
+
+def ticker_on(conn: psycopg.Connection, security_id: str, on: date) -> str | None:
+    """Ticker that security_id used on date `on`, or None if it had none."""
+    ticker_on_sql = """
+    SELECT ticker
+    FROM ticker_history
+    WHERE security_id = %s AND valid_from <= %s AND (valid_to IS NULL OR valid_to > %s)
+    """
+    with conn.cursor() as cur:
+        row = cur.execute(ticker_on_sql, (security_id, on, on)).fetchone()
+        return row[0] if row else None
+
+
+def security_id_for(conn: psycopg.Connection, ticker: str, on: date) -> str | None:
+    """Which security traded as `ticker` on date `on`, or None."""
+    security_id_sql = """
+    SELECT security_id
+    FROM ticker_history
+    WHERE ticker = %s AND valid_from <= %s AND (valid_to IS NULL OR valid_to > %s)
+    """
+    with conn.cursor() as cur:
+        row = cur.execute(security_id_sql, (ticker, on, on)).fetchone()
+        return row[0] if row else None
 
 
 def price_panel(quotes: pd.DataFrame, field: str = "adj_close") -> pd.DataFrame:

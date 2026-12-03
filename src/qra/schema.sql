@@ -21,3 +21,20 @@ CREATE TABLE IF NOT EXISTS daily_market_prices (
     CONSTRAINT valid_low          CHECK (low <= open AND low <= close),
     CONSTRAINT valid_high         CHECK (high >= open AND high >= close)
 );
+
+-- One row per security, keyed by an id that never changes (tickers do).
+CREATE TABLE IF NOT EXISTS security_master (
+    security_id TEXT PRIMARY KEY,
+    name        TEXT NOT NULL
+);
+
+-- Ticker a security used over [valid_from, valid_to); NULL valid_to = still in use.
+CREATE TABLE IF NOT EXISTS ticker_history (
+    security_id TEXT NOT NULL REFERENCES security_master(security_id),
+    ticker      TEXT NOT NULL,
+    valid_from  DATE NOT NULL,
+    valid_to    DATE,
+
+    CONSTRAINT ticker_history_pkey   PRIMARY KEY (security_id, valid_from),
+    CONSTRAINT valid_ticker_interval CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
