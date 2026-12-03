@@ -18,3 +18,25 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: ruff check .
       - run: pytest -q
+    services:
+      db:
+        image: postgres:16
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U user -d quant_lab"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 20
+        env:
+          POSTGRES_DB: quant_lab
+          POSTGRES_USER: user
+          POSTGRES_PASSWORD: ci_only_password
+
+    env:
+      PGHOST: localhost
+      PGPORT: 5432
+      QRA_DB_TESTS: "1"
+      PGDATABASE: quant_lab
+      PGUSER: user
+      PGPASSWORD: ci_only_password

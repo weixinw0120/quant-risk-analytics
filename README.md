@@ -14,7 +14,7 @@ Requires Python ≥ 3.11 and a reachable PostgreSQL. Connection settings come fr
 
 ```powershell
 pip install -e ".[dev]"
-pytest -q                      # offline, no database needed
+pytest -q                      # database tests are skipped unless QRA_DB_TESTS=1 (see Tests)
 qra demo                       # 100 -> 90 -> 99: cumulative -1.00%, max drawdown -10.00%
 
 $env:PGPASSWORD = "<your password>"
@@ -24,6 +24,26 @@ qra check  --tickers SPY QQQ --start 2025-01-01 --end 2025-12-31   # exit code 1
 qra report --tickers SPY QQQ --weights 0.5 0.5 --benchmark SPY `
            --start 2025-09-15 --end 2025-12-31 --expected-days 75
 ```
+
+## Tests
+
+Two kinds of tests:
+
+- **Offline unit tests** need no database. They cover the metrics (also cross-checked against `empyrical-reloaded`), portfolio construction, data-quality checks, the pandera quote schema, reconciliation, the ingest and CLI layer, and the packaged `schema.sql`.
+- **Database tests** (`tests/test_security_master.py`) cover the security master and point-in-time ticker lookups (FB → META), plus the foreign-key and `CHECK` constraints. They are skipped unless `QRA_DB_TESTS=1`. Each test runs in one transaction that is rolled back, so the database is left unchanged.
+
+Run the database tests locally against the Docker Compose database (port 5433, user `user`):
+
+```powershell
+$env:PGPASSWORD = "<your password>"   # must match the password the Docker volume was first created with
+docker compose up -d db
+$env:PGPORT = "5433"
+$env:PGUSER = "user"
+$env:QRA_DB_TESTS = "1"
+pytest -q                            # expected: 56 passed
+```
+
+CI (GitHub Actions) starts a `postgres:16` service container and runs every test, including the database tests, on Python 3.12 and 3.13.
 
 ## Methodology
 
@@ -74,18 +94,21 @@ src/qra/
   metrics.py    NAV, cumulative return, annualized volatility, max drawdown
   portfolio.py  simple returns, daily-rebalance and buy-and-hold portfolios
   quality.py    data-quality checks on long-format quotes
-  db.py         connection, schema, idempotent upsert, loaders
+  schema.py     pandera schema for quotes; returns the failing rows and checks
+  reconcile.py  trade reconciliation: per-key row-count differences, source vs report
+  db.py         connection, schema, idempotent upsert, loaders, security master and ticker history
   ingest.py     Yahoo Finance download -> DB rows
   report.py     performance table
   cli.py        `qra` command
-  schema.sql  table definition with primary key and price constraints
-tests/          offline unit tests (pytest)
+  schema.sql    daily_market_prices, security_master, ticker_history (keys and constraints)
+tests/          pytest suite; test_security_master.py needs PostgreSQL (see Tests)
 ```
 
 ## Roadmap
 
-- [ ] Trade reconciliation module: source vs report, by ID, count and amount
-- [ ] Cross-check metrics against `empyrical-reloaded` / `pyfolio-reloaded`
+- [x] Trade reconciliation by ID: row counts, source vs report
+- [ ] Trade reconciliation: amounts
+- [x] Cross-check metrics against `empyrical-reloaded`
 - [ ] Exchange-calendar coverage check
-- [ ] Docker Compose (PostgreSQL + app) for one-command reproduction
+- [x] Docker Compose (PostgreSQL + app) for one-command reproduction
 - [ ] Block-bootstrap confidence interval for the mean daily excess return
