@@ -82,6 +82,16 @@ def cmd_demo(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_export_parquet(args: argparse.Namespace) -> int:
+    from qra import db, lake
+
+    with db.connect() as conn:
+        quotes = db.load_all_quotes(conn)
+    n = lake.export_parquet(quotes, args.out)
+    print(f"exported {n} rows to {args.out}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="qra", description="Quant strategy validation & risk analytics")
     sub = p.add_subparsers(dest="command", required=True)
@@ -109,6 +119,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--expected-days", type=int, help="fail if the window has a different number of return days")
     sp.add_argument("--csv", help="also write the table to this CSV path")
     sp.set_defaults(func=cmd_report)
+
+    sp = sub.add_parser("export-parquet", help="full snapshot of daily_market_prices to Parquet, partitioned by year")
+    sp.add_argument("--out", required=True, help="output directory, e.g. lake/daily_market_prices")
+    sp.set_defaults(func=cmd_export_parquet)
     return p
 
 

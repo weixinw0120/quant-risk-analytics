@@ -5,7 +5,9 @@ A small, reproducible pipeline that loads daily ETF prices into PostgreSQL, chec
 ```
 Yahoo Finance ──ingest──▶ PostgreSQL (daily_market_prices) ──check──▶ quality report
                                    │
-                                   └──report──▶ price panel ─▶ portfolio returns ─▶ metrics table
+                                   ├──report──▶ price panel ─▶ portfolio returns ─▶ metrics table
+                                   │
+                                   └──export-parquet──▶ Parquet (partitioned by year) ──▶ DuckDB queries
 ```
 
 ## Quick start
@@ -23,13 +25,17 @@ qra ingest --tickers SPY QQQ --start 2025-01-01 --end 2026-01-01   # end is excl
 qra check  --tickers SPY QQQ --start 2025-01-01 --end 2025-12-31   # exit code 1 on any failure
 qra report --tickers SPY QQQ --weights 0.5 0.5 --benchmark SPY `
            --start 2025-09-15 --end 2025-12-31 --expected-days 75
+qra export-parquet --out lake/daily_market_prices                   # full snapshot; safe to re-run
+python -c "from qra.lake import coverage; print(coverage('lake/daily_market_prices', 2024))"
 ```
+
+PostgreSQL is the source of truth: it enforces keys and constraints and takes the upserts. The Parquet copy under `lake/` is read-only and is not committed. Each export replaces only the year partitions it writes, so re-running it does not duplicate rows.
 
 ## Tests
 
 Two kinds of tests:
 
-- **Offline unit tests** need no database. They cover the metrics (also cross-checked against `empyrical-reloaded`), portfolio construction, data-quality checks, the pandera quote schema, reconciliation, the ingest and CLI layer, and the packaged `schema.sql`.
+- **Offline unit tests** need no database. They cover the metrics (also cross-checked against `empyrical-reloaded`), portfolio construction, data-quality checks, the pandera quote schema, reconciliation, the ingest and CLI layer, the packaged `schema.sql`, and the Parquet export. The Parquet tests check the read-back, the year partitions and idempotency, and compare the DuckDB coverage query with pandas.
 - **Database tests** (`tests/test_security_master.py`) cover the security master and point-in-time ticker lookups (FB → META), plus the foreign-key and `CHECK` constraints. They are skipped unless `QRA_DB_TESTS=1`. Each test runs in one transaction that is rolled back, so the database is left unchanged.
 
 Run the database tests locally against the Docker Compose database (port 5433, user `user`):
@@ -40,7 +46,7 @@ docker compose up -d db
 $env:PGPORT = "5433"
 $env:PGUSER = "user"
 $env:QRA_DB_TESTS = "1"
-pytest -q                            # expected: 56 passed
+pytest -q                            # expected: 60 passed
 ```
 
 CI (GitHub Actions) starts a `postgres:16` service container and runs every test, including the database tests, on Python 3.12 and 3.13.
@@ -98,6 +104,7 @@ src/qra/
   reconcile.py  trade reconciliation: per-key row-count differences, source vs report
   db.py         connection, schema, idempotent upsert, loaders, security master and ticker history
   ingest.py     Yahoo Finance download -> DB rows
+  lake.py       Parquet export partitioned by year; DuckDB coverage query
   report.py     performance table
   cli.py        `qra` command
   schema.sql    daily_market_prices, security_master, ticker_history (keys and constraints)

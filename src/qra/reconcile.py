@@ -1,7 +1,4 @@
-"""Trade reconciliation: compare a source table against a downstream report.
-
-W2 Day 4 · Lab B · Q3 — to be implemented by the author.
-"""
+"""Trade reconciliation: compare a source table against a downstream report."""
 
 from __future__ import annotations
 

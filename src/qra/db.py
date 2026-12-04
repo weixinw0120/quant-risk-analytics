@@ -128,3 +128,17 @@ def price_panel(quotes: pd.DataFrame, field: str = "adj_close") -> pd.DataFrame:
         .sort_index()
         .astype(float)
     )
+
+
+def load_all_quotes(conn: psycopg.Connection) -> pd.DataFrame:
+    """Every row of daily_market_prices in long format (used for the full Parquet snapshot)."""
+    cur = conn.execute(
+        f"""
+        SELECT {", ".join(QUOTE_COLUMNS)}
+        FROM daily_market_prices
+        ORDER BY trade_date, ticker
+        """
+    )
+    quotes = pd.DataFrame(cur.fetchall(), columns=QUOTE_COLUMNS)
+    quotes["trade_date"] = pd.to_datetime(quotes["trade_date"])
+    return quotes
