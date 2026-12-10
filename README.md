@@ -41,7 +41,7 @@ PostgreSQL is the source of truth: it enforces keys and constraints and takes th
 
 Two kinds of tests:
 
-- **Offline unit tests** need no database. They cover the metrics (also cross-checked against `empyrical-reloaded`), portfolio construction, data-quality checks, the pandera quote schema, reconciliation, the ingest and CLI layer, the packaged `schema.sql`, and the Parquet export. The Parquet tests check the read-back, the year partitions and idempotency, and compare the DuckDB coverage query with pandas. The S3 sync tests (`tests/test_s3sync.py`) run against moto's in-memory S3, so they need no network or credentials. They cover the upload/delete plan, forward-slash keys on Windows, idempotency, removing a stray file under the prefix while leaving other prefixes alone, the empty-directory guard, `--dry-run`, pagination (by counting requests) and the `sync-s3` command.
+- **Offline unit tests** need no database. They cover the metrics (also cross-checked against `empyrical-reloaded`), portfolio construction, data-quality checks, the pandera quote schema, reconciliation, the ingest and CLI layer, the packaged `schema.sql`, and the Parquet export. The Parquet tests check the read-back, the year partitions and idempotency, and compare the DuckDB coverage query with pandas. The S3 sync tests (`tests/test_s3sync.py`) run against moto's in-memory S3, so they need no network or credentials. They cover the upload/delete plan, forward-slash keys on Windows, idempotency, removing a stray file under the prefix while leaving other prefixes alone, the empty-directory guard, `--dry-run`, pagination (by counting requests) and the `sync-s3` command. The Athena queries in `sql/athena/` run unchanged on DuckDB against a small lake (`tests/test_athena_sql.py`): coverage must find a duplicated row, and freshness must flag a ticker whose last day is ten days old.
 - **Database tests** (`tests/test_security_master.py`) cover the security master and point-in-time ticker lookups (FB → META), plus the foreign-key and `CHECK` constraints. They are skipped unless `QRA_DB_TESTS=1`. Each test runs in one transaction that is rolled back, so the database is left unchanged.
 
 Run the database tests locally against the Docker Compose database (port 5433, user `user`):
@@ -52,7 +52,7 @@ docker compose up -d db
 $env:PGPORT = "5433"
 $env:PGUSER = "user"
 $env:QRA_DB_TESTS = "1"
-pytest -q                            # expected: 72 passed
+pytest -q                            # expected: 76 passed
 ```
 
 CI (GitHub Actions) starts a `postgres:16` service container and runs every test, including the database tests, on Python 3.12 and 3.13.
@@ -111,6 +111,16 @@ Regenerate the table with the `qra report` command above.
 
 **Known limitation:** a query that runs while a sync is in progress can briefly see the old and the new file of a partition together.
 
+**Athena SQL** (`sql/athena/`):
+
+- `create_table.sql` defines the external table with partition projection. Athena computes the `year` partitions from a range and a location template, so a new year is queryable as soon as its files are in S3, with no `MSCK REPAIR TABLE` step to forget. Replace the two `YOUR_BUCKET` placeholders before running it.
+- `coverage.sql` reports rows, distinct trading days, duplicate rows and the date range per ticker and year.
+- `freshness.sql` reports the latest date per ticker and flags a ticker as stale after more than 4 calendar days.
+
+The two queries also run in CI: `tests/test_athena_sql.py` executes the same SQL text on DuckDB, through a view that has the Athena table's name. The DDL runs only on Athena.
+
+**Verification (2026-12-10).** After a full refresh (SPY and QQQ, 2010-01-04 to 2026-12-09, 8,520 rows), the earlier table, which had no projection and whose partitions had been registered with `MSCK REPAIR`, did not see the new `year=2026` directory: Athena counted 8,048 rows, and freshness reported the data as 344 days old. After the table was recreated from `create_table.sql`, with no repair step, Athena returned 8,520 rows and 34 ticker-years (236 days each in 2026, no duplicates), and freshness reported 2026-12-09 for both tickers (1 day, not stale). Both results match the local DuckDB queries.
+
 ## Layout
 
 ```
@@ -128,6 +138,10 @@ src/qra/
   cli.py        `qra` command
   schema.sql    daily_market_prices, security_master, ticker_history (keys and constraints)
 tests/          pytest suite; test_security_master.py needs PostgreSQL (see Tests)
+sql/athena/
+  create_table.sql  Athena external table with partition projection (replace YOUR_BUCKET first)
+  coverage.sql      rows, trading days, duplicates and date range per ticker and year
+  freshness.sql     latest date per ticker; stale after more than 4 days
 ```
 
 ## Roadmap
