@@ -13,9 +13,14 @@ def yf_frame():
     idx = pd.DatetimeIndex(["2025-03-21", "2025-03-24"]).tz_localize("America/New_York")
     return pd.DataFrame(
         {
-            "Open": [560.0, 570.0], "High": [565.0, 575.0], "Low": [555.0, 568.0],
-            "Close": [563.98, 574.08], "Adj Close": [557.0, 567.0],
-            "Volume": [1_000_000, 900_000], "Dividends": [1.696, 0.0], "Stock Splits": [0.0, 0.0],
+            "Open": [560.0, 570.0],
+            "High": [565.0, 575.0],
+            "Low": [555.0, 568.0],
+            "Close": [563.98, 574.08],
+            "Adj Close": [557.0, 567.0],
+            "Volume": [1_000_000, 900_000],
+            "Dividends": [1.696, 0.0],
+            "Stock Splits": [0.0, 0.0],
         },
         index=idx,
     )

@@ -4,7 +4,6 @@ Where the two libraries agree, the formula and conventions match. Where they
 differ, the test documents which convention explains the gap.
 """
 
-
 import numpy as np
 import pandas as pd
 import pytest
@@ -34,56 +33,48 @@ FIRST_DAY_LOSS_SERIES = make_series([-0.02, 0.01, 0.03, 0.01])
 # ---------------------------------------------------------------------------
 def test_q1_hand_calculation():
 
-    
     returns = metrics.cumulative_return(Q1_SERIES)
     annual_v = metrics.annualized_volatility(Q1_SERIES)
-    nav = metrics.nav_series(Q1_SERIES,BASE_DATE)
+    nav = metrics.nav_series(Q1_SERIES, BASE_DATE)
     max_drawdown = metrics.max_drawdown(nav)
 
-    assert returns == pytest.approx( 0.009299,abs=1e-6), f"{returns}"
-    assert annual_v == pytest.approx(0.351994,abs=1e-6), f"{annual_v}"
-    assert max_drawdown == pytest.approx( -0.02,abs=1e-6), f"{max_drawdown}"
+    assert returns == pytest.approx(0.009299, abs=1e-6), f"{returns}"
+    assert annual_v == pytest.approx(0.351994, abs=1e-6), f"{annual_v}"
+    assert max_drawdown == pytest.approx(-0.02, abs=1e-6), f"{max_drawdown}"
 
 
- 
 # --------------------------------------------- ------------------------------
 # ② qra 与 empyrical 逐项对照
 #    empyrical 函数：ep.cum_returns_final(r)、ep.annual_volatility(r, period="daily")、
 #    ep.max_drawdown(r)
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.parametrize(
-"series",
-[(Q1_SERIES),(FIRST_DAY_LOSS_SERIES),(RANDOM_SERIES)],ids=["q1", "first_day_loss", "random"]
+    "series", [(Q1_SERIES), (FIRST_DAY_LOSS_SERIES), (RANDOM_SERIES)], ids=["q1", "first_day_loss", "random"]
 )
 def test_cumulative_return_matches_empyrical(series):
     returns = metrics.cumulative_return(series)
 
-
-
     returns_ep = ep.cum_returns_final(series)
-    
-  
-    assert returns == pytest.approx( returns_ep,rel=1e-12), f"returns:{returns},returns_ep:{returns_ep}"
-    
+
+    assert returns == pytest.approx(returns_ep, rel=1e-12), f"returns:{returns},returns_ep:{returns_ep}"
 
 
 @pytest.mark.parametrize(
-"series",
-[Q1_SERIES,FIRST_DAY_LOSS_SERIES,RANDOM_SERIES],ids=["q1", "first_day_loss", "random"]
+    "series", [Q1_SERIES, FIRST_DAY_LOSS_SERIES, RANDOM_SERIES], ids=["q1", "first_day_loss", "random"]
 )
 def test_annualized_volatility_matches_empyrical(series):
     annual_v = metrics.annualized_volatility(series)
-    annual_v_ep = ep.annual_volatility(series,period="daily")
-    assert annual_v == pytest.approx( annual_v_ep,rel=1e-12), f"{annual_v_ep}"
+    annual_v_ep = ep.annual_volatility(series, period="daily")
+    assert annual_v == pytest.approx(annual_v_ep, rel=1e-12), f"{annual_v_ep}"
+
+
 @pytest.mark.parametrize(
-"series",
-[Q1_SERIES,FIRST_DAY_LOSS_SERIES,RANDOM_SERIES],ids=["q1", "first_day_loss", "random"]
+    "series", [Q1_SERIES, FIRST_DAY_LOSS_SERIES, RANDOM_SERIES], ids=["q1", "first_day_loss", "random"]
 )
 def test_max_drawdown_matches_empyrical(series):
-    nav = metrics.nav_series(series,BASE_DATE)
+    nav = metrics.nav_series(series, BASE_DATE)
     max_drawdown = metrics.max_drawdown(nav)
     max_drawdown_ep = ep.max_drawdown(series)
-    assert max_drawdown ==pytest.approx(max_drawdown_ep,rel=1e-12), f"{max_drawdown_ep}"
-    
-    
+    assert max_drawdown == pytest.approx(max_drawdown_ep, rel=1e-12), f"{max_drawdown_ep}"

@@ -16,8 +16,16 @@ import pandas as pd
 import psycopg
 
 QUOTE_COLUMNS = [
-    "trade_date", "ticker", "open", "high", "low", "close",
-    "adj_close", "volume", "dividends", "stock_splits",
+    "trade_date",
+    "ticker",
+    "open",
+    "high",
+    "low",
+    "close",
+    "adj_close",
+    "volume",
+    "dividends",
+    "stock_splits",
 ]
 
 UPSERT_SQL = f"""
@@ -123,11 +131,7 @@ def security_id_for(conn: psycopg.Connection, ticker: str, on: date) -> str | No
 def price_panel(quotes: pd.DataFrame, field: str = "adj_close") -> pd.DataFrame:
     """Wide dates x tickers panel. pivot() raises on duplicate keys, so run the
     quality checks first to get a readable error."""
-    return (
-        quotes.pivot(index="trade_date", columns="ticker", values=field)
-        .sort_index()
-        .astype(float)
-    )
+    return quotes.pivot(index="trade_date", columns="ticker", values=field).sort_index().astype(float)
 
 
 def load_all_quotes(conn: psycopg.Connection) -> pd.DataFrame:

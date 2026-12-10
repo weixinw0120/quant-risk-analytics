@@ -41,9 +41,9 @@ def meta(conn):
     ("on", "expected"),
     [
         (date(2021, 6, 30), "FB"),
-        (date(2022, 6, 8), "FB"),     # last day as FB
-        (date(2022, 6, 9), "META"),   # first day as META: start date is included
-        (date(2012, 5, 17), None),    # day before the IPO
+        (date(2022, 6, 8), "FB"),  # last day as FB
+        (date(2022, 6, 9), "META"),  # first day as META: start date is included
+        (date(2012, 5, 17), None),  # day before the IPO
     ],
     ids=["mid_fb", "last_fb_day", "first_meta_day", "before_ipo"],
 )
@@ -55,10 +55,10 @@ def test_ticker_on(meta, on, expected):
     ("ticker", "on", "expected"),
     [
         ("FB", date(2021, 6, 30), META),
-        ("FB", date(2023, 1, 1), None),     # FB retired; nobody uses it now
+        ("FB", date(2023, 1, 1), None),  # FB retired; nobody uses it now
         ("META", date(2023, 1, 1), META),
-        ("META", date(2022, 6, 8), None),   # day before META started
-        ("META", date(2022, 6, 9), META),   # first day as META: start date is included
+        ("META", date(2022, 6, 8), None),  # day before META started
+        ("META", date(2022, 6, 9), META),  # first day as META: start date is included
     ],
     ids=["fb_in_use", "fb_retired", "meta_in_use", "meta_before_start", "meta_first_day"],
 )
