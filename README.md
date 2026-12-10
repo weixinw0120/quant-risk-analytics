@@ -35,13 +35,13 @@ qra sync-s3 --src lake/daily_market_prices --bucket <bucket> --dry-run   # print
 qra sync-s3 --src lake/daily_market_prices --bucket <bucket>
 ```
 
-PostgreSQL is the source of truth: it enforces keys and constraints and takes the upserts. The Parquet copy under `lake/` is read-only and is not committed. Each export replaces only the year partitions it writes, so re-running it does not duplicate rows.
+PostgreSQL is the source of truth: it enforces keys and constraints and takes the upserts. The Parquet copy under `lake/` is read-only and is not committed. Each export replaces only the year partitions it writes, so re-running it does not duplicate rows. File names are fixed and the same data produces byte-identical files, so `sync-s3` uploads only the years whose content changed.
 
 ## Tests
 
 Two kinds of tests:
 
-- **Offline unit tests** need no database. They cover the metrics (also cross-checked against `empyrical-reloaded`), portfolio construction, data-quality checks, the pandera quote schema, reconciliation, the ingest and CLI layer, the packaged `schema.sql`, and the Parquet export. The Parquet tests check the read-back, the year partitions and idempotency, and compare the DuckDB coverage query with pandas. The S3 sync tests (`tests/test_s3sync.py`) run against moto's in-memory S3, so they need no network or credentials. They cover the upload/delete plan, forward-slash keys on Windows, idempotency, removing a stray file under the prefix while leaving other prefixes alone, the empty-directory guard, `--dry-run`, pagination (by counting requests) and the `sync-s3` command. The Athena queries in `sql/athena/` run unchanged on DuckDB against a small lake (`tests/test_athena_sql.py`): coverage must find a duplicated row, and freshness must flag a ticker whose last day is ten days old.
+- **Offline unit tests** need no database. They cover the metrics (also cross-checked against `empyrical-reloaded`), portfolio construction, data-quality checks, the pandera quote schema, reconciliation, the ingest and CLI layer, the packaged `schema.sql`, and the Parquet export. The Parquet tests check the read-back, the year partitions, idempotency, and that exporting the same data twice gives the same file names and byte-identical files, and compare the DuckDB coverage query with pandas. The S3 sync tests (`tests/test_s3sync.py`) run against moto's in-memory S3, so they need no network or credentials. They cover the upload/delete plan, re-uploading a file whose content changed but whose size did not, forward-slash keys on Windows, idempotency, removing a stray file under the prefix while leaving other prefixes alone, the empty-directory guard, `--dry-run`, pagination (by counting requests) and the `sync-s3` command. The Athena queries in `sql/athena/` run unchanged on DuckDB against a small lake (`tests/test_athena_sql.py`): coverage must find a duplicated row, and freshness must flag a ticker whose last day is ten days old.
 - **Database tests** (`tests/test_security_master.py`) cover the security master and point-in-time ticker lookups (FB → META), plus the foreign-key and `CHECK` constraints. They are skipped unless `QRA_DB_TESTS=1`. Each test runs in one transaction that is rolled back, so the database is left unchanged.
 
 Run the database tests locally against the Docker Compose database (port 5433, user `user`):
@@ -52,7 +52,7 @@ docker compose up -d db
 $env:PGPORT = "5433"
 $env:PGUSER = "user"
 $env:QRA_DB_TESTS = "1"
-pytest -q                            # expected: 76 passed
+pytest -q                            # expected: 78 passed
 ```
 
 CI (GitHub Actions) starts a `postgres:16` service container and runs every test, including the database tests, on Python 3.12 and 3.13.
@@ -101,15 +101,22 @@ Regenerate the table with the `qra report` command above.
 
 ## S3 mirror and Athena
 
-`qra sync-s3` mirrors the Parquet lake to `s3://<bucket>/<prefix>/`, like `aws s3 sync --delete`. Files that are new or have changed size are uploaded, and objects under the prefix that no longer exist locally are deleted. Objects outside the prefix are never touched.
+`qra sync-s3` mirrors the Parquet lake to `s3://<bucket>/<prefix>/`, like `aws s3 sync --delete`. Files that are new or whose content changed (the local MD5 differs from the S3 ETag) are uploaded, and objects under the prefix that no longer exist locally are deleted. Objects outside the prefix are never touched.
 
-- **Why delete.** Every export writes new file names. Without the deletes, each year partition would hold the old and the new file, and Athena would count every row twice.
+- **Why content, not size.** Changing one price can leave a Parquet file exactly as long as before, so a size comparison would skip a real change and Athena would keep returning the old value. A regression test rewrites a file with different bytes of the same length and checks that it is uploaded.
+- **Only changed years are uploaded.** Export file names are fixed (`year=YYYY/part-0.parquet`), and the same data produces byte-identical files, so syncing a re-export of unchanged data does nothing. A dividend is different: `adj_close` is back-adjusted, so every year's file changes and all of them are uploaded.
+- **Why delete.** File names are fixed now, but S3 can still hold files that no longer exist locally: files left from an earlier naming scheme, or a year that is no longer exported (for example after a later start date). A leftover file in a current partition would make Athena count its rows twice, and a dropped year would stay in query results.
 - **Guardrails.** The command refuses to run (exit code 1) when the source directory holds no Parquet files, because mirroring an empty directory would delete the whole prefix. `--dry-run` prints the plan without changing anything. Uploads run before deletes.
 - **Credentials.** They come from the environment (`AWS_PROFILE`), so no key appears in the code or on the command line.
 
 **Verification (2026-12-09).** After a fresh export, the plan was 16 uploads and 16 deletes: all 16 year partitions got new file names. An immediate second run changed nothing. Athena, over an external table partitioned by `year`, returned 4,274 rows in total and 252 SPY trading days in 2024, the same as the local DuckDB coverage query.
 
-**Known limitation:** a query that runs while a sync is in progress can briefly see the old and the new file of a partition together.
+**Verification (2026-12-10).** The first sync after switching to fixed file names uploaded the 17 `part-0.parquet` files (2010–2026) and deleted the 16 files with the old random names. After the comparison was switched from size to content, a fresh export of the same 8,520 rows followed by `sync-s3 --dry-run` against the real bucket planned 0 uploads and 0 deletes.
+
+**Known limitations:**
+- The ETag equals the MD5 only for objects uploaded in a single part without SSE-KMS encryption. `upload_file` switches to multipart above 8 MB, so a larger file would be uploaded on every sync: the error goes toward extra uploads, never toward skipping a change. Every file is under 30 KB today.
+- Each Parquet file records the pyarrow version that wrote it, so the first sync after a pyarrow upgrade uploads every file again.
+- A query that runs while a sync is in progress can see some years already updated and others not yet. When file names change, it can also briefly see the old and the new file of a partition together.
 
 **Athena SQL** (`sql/athena/`):
 
@@ -132,8 +139,8 @@ src/qra/
   reconcile.py  trade reconciliation: per-key row-count differences, source vs report
   db.py         connection, schema, idempotent upsert, loaders, security master and ticker history
   ingest.py     Yahoo Finance download -> DB rows
-  lake.py       Parquet export partitioned by year; DuckDB coverage query
-  s3sync.py     mirror the Parquet lake to an S3 prefix (sync --delete semantics)
+  lake.py       Parquet export partitioned by year, fixed file names; DuckDB coverage query
+  s3sync.py     mirror the Parquet lake to an S3 prefix (sync --delete semantics; local MD5 vs ETag)
   report.py     performance table
   cli.py        `qra` command
   schema.sql    daily_market_prices, security_master, ticker_history (keys and constraints)
@@ -152,4 +159,5 @@ sql/athena/
 - [ ] Exchange-calendar coverage check
 - [x] Docker Compose (PostgreSQL + app) for one-command reproduction
 - [x] Mirror the Parquet lake to S3 and query it with Athena
+- [x] Fixed export file names and content-based sync: unchanged years are not uploaded again
 - [ ] Block-bootstrap confidence interval for the mean daily excess return

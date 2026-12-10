@@ -1,5 +1,7 @@
 """Parquet export and DuckDB coverage query. Offline: a hand-made frame written to tmp_path."""
 
+import hashlib
+
 import pandas as pd
 import pytest
 
@@ -74,3 +76,24 @@ def test_coverage_matches_pandas(quotes, root):
     )
     pd.testing.assert_frame_equal(got, expected, check_dtype=False)
     assert (got["last_date"] < "2025-01-01").all()
+
+
+def test_export_twice_same_file(quotes, root):
+    export_parquet(quotes, root)
+    file_path_md5_dict = {}
+    for f_path in root.rglob("*.parquet"):
+        relative_path = f_path.relative_to(root).as_posix()
+        key = relative_path
+        with open(f_path, "rb") as f:
+            file_path_md5_dict[key] = hashlib.file_digest(f, "md5").hexdigest()
+
+    export_parquet(quotes, root)
+    file_path_md5_dict2 = {}
+    for f_path in root.rglob("*.parquet"):
+        relative_path = f_path.relative_to(root).as_posix()
+        key = relative_path
+        with open(f_path, "rb") as f:
+            file_path_md5_dict2[key] = hashlib.file_digest(f, "md5").hexdigest()
+    assert file_path_md5_dict.keys() == {"year=2024/part-0.parquet", "year=2025/part-0.parquet"}
+    assert file_path_md5_dict2.keys() == {"year=2024/part-0.parquet", "year=2025/part-0.parquet"}
+    assert file_path_md5_dict == file_path_md5_dict2

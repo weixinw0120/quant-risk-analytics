@@ -35,23 +35,23 @@ def create_local_files(tmp_path):
 
 
 def test_plan_sync_remote_empty():
-    local = {"test1": 1, "test2": 3}
+    local = {"test1": "easdf", "test2": "easdef"}
     to_upload, to_delete = plan_sync(local, {})
     assert to_delete == []
     assert to_upload == sorted(local.keys())
 
 
 def test_plan_sync_key_size_pair():
-    local = {"test1": 1, "test2": 3, "test3": 14}
-    remote = {"test1": 1, "test2": 6, "test3": 12}
+    local = {"test1": "easdf", "test2": "easdef", "test3": "easdfee"}
+    remote = {"test1": "easdf", "test2": "easdfe", "test3": "easdfesd"}
     to_upload, to_delete = plan_sync(local, remote)
     assert to_upload == ["test2", "test3"]
     assert to_delete == []
 
 
 def test_plan_sync_remote_extra_key():
-    local = {"test1": 1, "test2": 3, "test3": 14}
-    remote = {"test1": 1, "test2": 3, "test3": 14, "test4": 13}
+    local = {"test1": "easdf", "test2": "easdfd", "test3": "easdfe"}
+    remote = {"test1": "easdf", "test2": "easdfd", "test3": "easdfe", "test4": "easdf"}
     to_upload, to_delete = plan_sync(local, remote)
     assert to_upload == []
     assert to_delete == ["test4"]
@@ -177,3 +177,14 @@ def test_cli_s3_sync_empty_dir(tmp_path, s3, capsys, create_local_files):
 
     captured = capsys.readouterr()
     assert str(nothing_dir) in captured.err
+
+
+def test_s3_sync_different_content_same_size(tmp_path, s3, create_local_files):
+    _, _ = sync_dir(s3, create_local_files, "test-bucket", "daily_market_prices")
+    file_path = create_local_files / f"year={2024}" / "1.parquet"
+    key = "daily_market_prices" + "/" + "year=2024" + "/" + "1.parquet"
+    data = b"b" * (1 * 10)
+    file_path.write_bytes(data)
+    to_upload, _ = sync_dir(s3, create_local_files, "test-bucket", "daily_market_prices")
+    assert s3.get_object(Bucket="test-bucket", Key=key)["Body"].read() == b"b" * (1 * 10)
+    assert to_upload == ["daily_market_prices/year=2024/1.parquet"]

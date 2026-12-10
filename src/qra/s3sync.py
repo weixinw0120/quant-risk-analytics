@@ -1,33 +1,45 @@
 """Mirror a local lake directory to an S3 prefix, like ``aws s3 sync --delete``.
 
-Files are compared by key and size: new or resized files are uploaded, and objects under the
-prefix that no longer exist locally are deleted. Objects outside the prefix are never touched.
+Files are compared by key and content: the MD5 of each local file against the object's ETag.
+New or changed files are uploaded, and objects under the prefix that no longer exist locally
+are deleted. Objects outside the prefix are never touched. Sizes are not enough: changing one
+price can leave a Parquet file exactly as long as before.
+
+The ETag equals the MD5 of the content only for objects uploaded in a single part without
+SSE-KMS. ``upload_file`` switches to multipart above 8 MB, and the ETag then ends in
+``-<number of parts>``. Such objects never match, so they are uploaded again on every sync:
+the error goes toward extra uploads, never toward skipping a changed file.
+
 The caller passes in a boto3 S3 client; this module never reads or stores credentials.
 """
 
+import hashlib
 from pathlib import Path
 
 
-def local_files(root: str | Path, prefix: str) -> dict[str, int]:
-    """Map every *.parquet file under root to its S3 key and size in bytes.
+def local_files(root: str | Path, prefix: str) -> dict[str, str]:
+    """Map every *.parquet file under root to its S3 key and the hex MD5 of its content.
 
     The key is ``prefix/<path relative to root>`` with forward slashes, also on Windows.
     """
     root = Path(root)
-    file_path_size_dict = {}
+    file_path_md5_dict = {}
     for f_path in root.rglob("*.parquet"):
         relative_path = f_path.relative_to(root).as_posix()
         key = prefix.rstrip("/") + "/" + relative_path
-        file_path_size_dict[key] = f_path.stat().st_size
-    return file_path_size_dict
+        with open(f_path, "rb") as f:
+            file_path_md5_dict[key] = hashlib.file_digest(f, "md5").hexdigest()
+    return file_path_md5_dict
 
 
-def remote_files(client, bucket: str, prefix: str, page_size: int = 1000) -> dict[str, int]:
-    """Map every object under ``prefix/`` in the bucket to its size in bytes.
+def remote_files(client, bucket: str, prefix: str, page_size: int = 1000) -> dict[str, str]:
+    """Map every object under ``prefix/`` in the bucket to its ETag, without the double quotes.
 
-    Follows pagination; page_size only exists so tests can force several pages.
+    S3 returns the ETag wrapped in double quotes; stripped, it can be compared with the MD5
+    from local_files (see the module docstring for when the two differ). Follows pagination;
+    page_size only exists so tests can force several pages.
     """
-    object_size_dict = {}
+    object_etag_dict = {}
     pages = client.get_paginator("list_objects_v2").paginate(
         Bucket=bucket,
         Prefix=prefix.rstrip("/") + "/",
@@ -35,19 +47,20 @@ def remote_files(client, bucket: str, prefix: str, page_size: int = 1000) -> dic
     )
     for page in pages:
         for obj in page.get("Contents", []):
-            object_size_dict[obj["Key"]] = obj["Size"]
-    return object_size_dict
+            object_etag_dict[obj["Key"]] = obj["ETag"].strip('"')
+    return object_etag_dict
 
 
-def plan_sync(local: dict[str, int], remote: dict[str, int]) -> tuple[list[str], list[str]]:
+def plan_sync(local: dict[str, str], remote: dict[str, str]) -> tuple[list[str], list[str]]:
     """Return (to_upload, to_delete), both sorted.
 
-    Upload keys that are missing remotely or whose size differs; delete remote keys that are
-    missing locally. Pure function: touches neither the file system nor S3.
+    Both maps go from key to content hash (local MD5, remote ETag). Upload keys that are
+    missing remotely or whose hash differs; delete remote keys that are missing locally.
+    Pure function: touches neither the file system nor S3.
     """
     to_upload, to_delete = [], []
-    for key, size in local.items():
-        if key not in remote or size != remote[key]:
+    for key, digest in local.items():
+        if key not in remote or digest != remote[key]:
             to_upload.append(key)
 
     for key in remote:

@@ -20,6 +20,10 @@ def export_parquet(quotes: pd.DataFrame, root: str | Path) -> int:
     Each year partition that receives data is replaced as a whole, so re-running with the same
     quotes is idempotent. Pass every row of each year being written (a full snapshot):
     rows of that year that are missing from ``quotes`` are deleted.
+
+    File names are fixed, one file per year (``year=YYYY/part-0.parquet``), and the same quotes
+    produce byte-identical files. ``qra sync-s3`` relies on both: a year whose data did not
+    change keeps its S3 key and its MD5, so it is not uploaded again.
     """
     with_year = quotes.assign(year=quotes["trade_date"].dt.year)
     table = pyarrow.Table.from_pandas(with_year, preserve_index=False)
@@ -28,6 +32,7 @@ def export_parquet(quotes: pd.DataFrame, root: str | Path) -> int:
         root_path=root,
         partition_cols=["year"],
         existing_data_behavior="delete_matching",
+        basename_template="part-{i}.parquet",
     )
     return table.num_rows
 
