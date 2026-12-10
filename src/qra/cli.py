@@ -62,9 +62,13 @@ def cmd_report(args: argparse.Namespace) -> int:
         print(f"quality checks failed: {list(issues)}; run `qra check` for details", file=sys.stderr)
         return 1
     prices = db.price_panel(quotes)
-    table = performance_table(prices, _weights(args.tickers, args.weights), args.benchmark, args.expected_days)
+    table = performance_table(
+        prices, _weights(args.tickers, args.weights), args.benchmark, args.expected_days
+    )
     a = table.attrs
-    print(f"base {a['base_date']:%Y-%m-%d}; returns {a['start']:%Y-%m-%d}..{a['end']:%Y-%m-%d} ({a['days']} days)")
+    print(
+        f"base {a['base_date']:%Y-%m-%d}; returns {a['start']:%Y-%m-%d}..{a['end']:%Y-%m-%d} ({a['days']} days)"
+    )
     print(table.to_string(float_format="{:.2%}".format))
     if args.csv:
         table.to_csv(args.csv)
@@ -92,6 +96,32 @@ def cmd_export_parquet(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_sync_s3(args: argparse.Namespace) -> int:
+    import boto3
+
+    from qra import s3sync
+
+    client = boto3.client("s3")  # credentials and region come from the environment (AWS_PROFILE)
+    try:
+        to_upload, to_delete = s3sync.sync_dir(client, args.src, args.bucket, args.prefix, args.dry_run)
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 1
+    if args.dry_run:
+        for k in to_upload:
+            print(f"(dry run) upload: {k}")
+        for k in to_delete:
+            print(f"(dry run) delete: {k}")
+        print(f"(dry run) would upload {len(to_upload)}, would delete {len(to_delete)}")
+    else:
+        for k in to_upload:
+            print(f"upload: {k}")
+        for k in to_delete:
+            print(f"delete: {k}")
+        print(f"uploaded {len(to_upload)}, deleted {len(to_delete)}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="qra", description="Quant strategy validation & risk analytics")
     sub = p.add_subparsers(dest="command", required=True)
@@ -116,13 +146,28 @@ def build_parser() -> argparse.ArgumentParser:
     window(sp)
     sp.add_argument("--weights", nargs="+", type=float, help="one per ticker; default equal weight")
     sp.add_argument("--benchmark", default="SPY")
-    sp.add_argument("--expected-days", type=int, help="fail if the window has a different number of return days")
+    sp.add_argument(
+        "--expected-days", type=int, help="fail if the window has a different number of return days"
+    )
     sp.add_argument("--csv", help="also write the table to this CSV path")
     sp.set_defaults(func=cmd_report)
 
-    sp = sub.add_parser("export-parquet", help="full snapshot of daily_market_prices to Parquet, partitioned by year")
+    sp = sub.add_parser(
+        "export-parquet", help="full snapshot of daily_market_prices to Parquet, partitioned by year"
+    )
     sp.add_argument("--out", required=True, help="output directory, e.g. lake/daily_market_prices")
     sp.set_defaults(func=cmd_export_parquet)
+
+    sp = sub.add_parser(
+        "sync-s3", help="mirror a local Parquet lake to s3://bucket/prefix/ (like aws s3 sync --delete)"
+    )
+    sp.add_argument("--src", required=True, help="local lake directory, e.g. lake/daily_market_prices")
+    sp.add_argument("--bucket", required=True, help="S3 bucket name")
+    sp.add_argument(
+        "--prefix", default="daily_market_prices", help="key prefix in the bucket (default: %(default)s)"
+    )
+    sp.add_argument("--dry-run", action="store_true", help="print the plan without uploading or deleting")
+    sp.set_defaults(func=cmd_sync_s3)
     return p
 
 

@@ -1,6 +1,6 @@
 # Quant Strategy Validation & Risk Analytics
 
-A small, reproducible pipeline that loads daily ETF prices into PostgreSQL, checks data quality, and produces a benchmark-vs-portfolio performance table. Every metric is covered by hand-checkable unit tests.
+A small, reproducible pipeline that loads daily ETF prices into PostgreSQL, checks data quality, and produces a benchmark-vs-portfolio performance table. A read-only Parquet copy is queried locally with DuckDB and mirrored to S3 for Athena. Every metric is covered by hand-checkable unit tests.
 
 ```
 Yahoo Finance ──ingest──▶ PostgreSQL (daily_market_prices) ──check──▶ quality report
@@ -8,6 +8,8 @@ Yahoo Finance ──ingest──▶ PostgreSQL (daily_market_prices) ──check
                                    ├──report──▶ price panel ─▶ portfolio returns ─▶ metrics table
                                    │
                                    └──export-parquet──▶ Parquet (partitioned by year) ──▶ DuckDB queries
+                                                        │
+                                                        └──sync-s3──▶ S3 ──▶ Athena (SQL)
 ```
 
 ## Quick start
@@ -27,6 +29,10 @@ qra report --tickers SPY QQQ --weights 0.5 0.5 --benchmark SPY `
            --start 2025-09-15 --end 2025-12-31 --expected-days 75
 qra export-parquet --out lake/daily_market_prices                   # full snapshot; safe to re-run
 python -c "from qra.lake import coverage; print(coverage('lake/daily_market_prices', 2024))"
+
+$env:AWS_PROFILE = "<profile>"                       # credentials stay in ~/.aws; the code never sees a key
+qra sync-s3 --src lake/daily_market_prices --bucket <bucket> --dry-run   # print the plan first
+qra sync-s3 --src lake/daily_market_prices --bucket <bucket>
 ```
 
 PostgreSQL is the source of truth: it enforces keys and constraints and takes the upserts. The Parquet copy under `lake/` is read-only and is not committed. Each export replaces only the year partitions it writes, so re-running it does not duplicate rows.
@@ -35,7 +41,7 @@ PostgreSQL is the source of truth: it enforces keys and constraints and takes th
 
 Two kinds of tests:
 
-- **Offline unit tests** need no database. They cover the metrics (also cross-checked against `empyrical-reloaded`), portfolio construction, data-quality checks, the pandera quote schema, reconciliation, the ingest and CLI layer, the packaged `schema.sql`, and the Parquet export. The Parquet tests check the read-back, the year partitions and idempotency, and compare the DuckDB coverage query with pandas.
+- **Offline unit tests** need no database. They cover the metrics (also cross-checked against `empyrical-reloaded`), portfolio construction, data-quality checks, the pandera quote schema, reconciliation, the ingest and CLI layer, the packaged `schema.sql`, and the Parquet export. The Parquet tests check the read-back, the year partitions and idempotency, and compare the DuckDB coverage query with pandas. The S3 sync tests (`tests/test_s3sync.py`) run against moto's in-memory S3, so they need no network or credentials. They cover the upload/delete plan, forward-slash keys on Windows, idempotency, removing a stray file under the prefix while leaving other prefixes alone, the empty-directory guard, `--dry-run`, pagination (by counting requests) and the `sync-s3` command.
 - **Database tests** (`tests/test_security_master.py`) cover the security master and point-in-time ticker lookups (FB → META), plus the foreign-key and `CHECK` constraints. They are skipped unless `QRA_DB_TESTS=1`. Each test runs in one transaction that is rolled back, so the database is left unchanged.
 
 Run the database tests locally against the Docker Compose database (port 5433, user `user`):
@@ -46,7 +52,7 @@ docker compose up -d db
 $env:PGPORT = "5433"
 $env:PGUSER = "user"
 $env:QRA_DB_TESTS = "1"
-pytest -q                            # expected: 60 passed
+pytest -q                            # expected: 72 passed
 ```
 
 CI (GitHub Actions) starts a `postgres:16` service container and runs every test, including the database tests, on Python 3.12 and 3.13.
@@ -93,6 +99,18 @@ Buy and hold is slightly more volatile here. QQQ outperformed over the window, s
 
 Regenerate the table with the `qra report` command above.
 
+## S3 mirror and Athena
+
+`qra sync-s3` mirrors the Parquet lake to `s3://<bucket>/<prefix>/`, like `aws s3 sync --delete`. Files that are new or have changed size are uploaded, and objects under the prefix that no longer exist locally are deleted. Objects outside the prefix are never touched.
+
+- **Why delete.** Every export writes new file names. Without the deletes, each year partition would hold the old and the new file, and Athena would count every row twice.
+- **Guardrails.** The command refuses to run (exit code 1) when the source directory holds no Parquet files, because mirroring an empty directory would delete the whole prefix. `--dry-run` prints the plan without changing anything. Uploads run before deletes.
+- **Credentials.** They come from the environment (`AWS_PROFILE`), so no key appears in the code or on the command line.
+
+**Verification (2026-12-09).** After a fresh export, the plan was 16 uploads and 16 deletes: all 16 year partitions got new file names. An immediate second run changed nothing. Athena, over an external table partitioned by `year`, returned 4,274 rows in total and 252 SPY trading days in 2024, the same as the local DuckDB coverage query.
+
+**Known limitation:** a query that runs while a sync is in progress can briefly see the old and the new file of a partition together.
+
 ## Layout
 
 ```
@@ -105,6 +123,7 @@ src/qra/
   db.py         connection, schema, idempotent upsert, loaders, security master and ticker history
   ingest.py     Yahoo Finance download -> DB rows
   lake.py       Parquet export partitioned by year; DuckDB coverage query
+  s3sync.py     mirror the Parquet lake to an S3 prefix (sync --delete semantics)
   report.py     performance table
   cli.py        `qra` command
   schema.sql    daily_market_prices, security_master, ticker_history (keys and constraints)
@@ -118,4 +137,5 @@ tests/          pytest suite; test_security_master.py needs PostgreSQL (see Test
 - [x] Cross-check metrics against `empyrical-reloaded`
 - [ ] Exchange-calendar coverage check
 - [x] Docker Compose (PostgreSQL + app) for one-command reproduction
+- [x] Mirror the Parquet lake to S3 and query it with Athena
 - [ ] Block-bootstrap confidence interval for the mean daily excess return

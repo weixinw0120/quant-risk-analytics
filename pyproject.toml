@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quant-risk-analytics"
-version = "0.7.3"
+version = "0.8.0"
 description = "Reproducible ETF portfolio validation and risk analytics on PostgreSQL"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -16,10 +16,11 @@ dependencies = [
     "pandera>=0.24",
     "pyarrow>=26.0.1",
     "duckdb>=2.0.1",
+    "boto3>=1.44.22",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.5","empyrical-reloaded>=0.5"]
+dev = ["pytest>=8", "ruff>=0.5", "empyrical-reloaded>=0.5", "moto[s3]>=5.2.7"]
 
 [project.scripts]
 qra = "qra.cli:main"
