@@ -5,7 +5,7 @@ A small, reproducible pipeline that loads daily ETF prices into PostgreSQL, chec
 ```
 Yahoo Finance ──ingest──▶ PostgreSQL (daily_market_prices) ──check──▶ quality report
                                    │
-                                   ├──report──▶ price panel ─▶ portfolio returns ─▶ metrics table
+                                   ├──report──▶ price panel ─▶ portfolio returns ─▶ metrics table (+ bootstrap CI table)
                                    │
                                    └──export-parquet──▶ Parquet (partitioned by year) ──▶ DuckDB queries
                                                         │
@@ -26,7 +26,7 @@ qra init-db
 qra ingest --tickers SPY QQQ --start 2025-01-01 --end 2026-01-01   # end is exclusive; safe to re-run
 qra check  --tickers SPY QQQ --start 2025-01-01 --end 2025-12-31   # exit code 1 on any failure
 qra report --tickers SPY QQQ --weights 0.5 0.5 --benchmark SPY `
-           --start 2025-09-15 --end 2025-12-31 --expected-days 75
+           --start 2025-09-15 --end 2025-12-31 --expected-days 75 --ci
 qra export-parquet --out lake/daily_market_prices                   # full snapshot; safe to re-run
 python -c "from qra.lake import coverage; print(coverage('lake/daily_market_prices', 2024))"
 
@@ -41,7 +41,7 @@ PostgreSQL is the source of truth: it enforces keys and constraints and takes th
 
 Two kinds of tests:
 
-- **Offline unit tests** need no database. They cover the metrics (also cross-checked against `empyrical-reloaded`), portfolio construction, data-quality checks, the pandera quote schema, reconciliation, the ingest and CLI layer, the packaged `schema.sql`, and the Parquet export. The Parquet tests check the read-back, the year partitions, idempotency, and that exporting the same data twice gives the same file names and byte-identical files, and compare the DuckDB coverage query with pandas. The S3 sync tests (`tests/test_s3sync.py`) run against moto's in-memory S3, so they need no network or credentials. They cover the upload/delete plan, re-uploading a file whose content changed but whose size did not, forward-slash keys on Windows, idempotency, removing a stray file under the prefix while leaving other prefixes alone, the empty-directory guard, `--dry-run`, pagination (by counting requests) and the `sync-s3` command. The Athena queries in `sql/athena/` run unchanged on DuckDB against a small lake (`tests/test_athena_sql.py`): coverage must find a duplicated row, and freshness must flag a ticker whose last day is ten days old.
+- **Offline unit tests** need no database. They cover the metrics (also cross-checked against `empyrical-reloaded`), portfolio construction, data-quality checks, the pandera quote schema, reconciliation, the ingest and CLI layer, the packaged `schema.sql`, and the Parquet export. The Parquet tests check the read-back, the year partitions, idempotency, and that exporting the same data twice gives the same file names and byte-identical files, and compare the DuckDB coverage query with pandas. The S3 sync tests (`tests/test_s3sync.py`) run against moto's in-memory S3, so they need no network or credentials. They cover the upload/delete plan, re-uploading a file whose content changed but whose size did not, forward-slash keys on Windows, idempotency, removing a stray file under the prefix while leaving other prefixes alone, the empty-directory guard, `--dry-run`, pagination (by counting requests) and the `sync-s3` command. The Athena queries in `sql/athena/` run unchanged on DuckDB against a small lake (`tests/test_athena_sql.py`): coverage must find a duplicated row, and freshness must flag a ticker whose last day is ten days old. The bootstrap tests (`tests/test_bootstrap.py`) check the resampled positions (shape, range, contiguous blocks, the last start reachable), the cases with only one possible answer (block length equal to the sample size, a constant series), shift and scale equivariance, reproducibility for a given seed, a wider interval at a higher level, the default block length and input validation. Each test was seen failing on a deliberately broken implementation. `tests/test_report.py` checks the strategy rows (order, and each label against its return series), the CI table (the same rows as the performance table, the ×252 annualization, the recorded block length) and the new `report` arguments.
 - **Database tests** (`tests/test_security_master.py`) cover the security master and point-in-time ticker lookups (FB → META), plus the foreign-key and `CHECK` constraints. They are skipped unless `QRA_DB_TESTS=1`. Each test runs in one transaction that is rolled back, so the database is left unchanged.
 
 Run the database tests locally against the Docker Compose database (port 5433, user `user`):
@@ -52,7 +52,7 @@ docker compose up -d db
 $env:PGPORT = "5433"
 $env:PGUSER = "user"
 $env:QRA_DB_TESTS = "1"
-pytest -q                            # expected: 78 passed
+pytest -q                            # expected: 97 passed
 ```
 
 CI (GitHub Actions) starts a `postgres:16` service container and runs every test, including the database tests, on Python 3.12 and 3.13.
@@ -69,6 +69,7 @@ CI (GitHub Actions) starts a `postgres:16` service container and runs every test
 | Volatility | Sample standard deviation (ddof = 1) × √252. |
 | Max drawdown | Minimum of NAV / running peak − 1. The base-date NAV is included, so a first-day loss counts. |
 | Costs, risk-free rate | Both zero in this version. |
+| Mean-return CI (`--ci`) | Daily mean × 252, with a 95% moving-block bootstrap percentile interval. Defaults: L = ceil(days^(1/3)), B = 2000, seed = 0. |
 
 ## Data-quality checks (`qra check`)
 
@@ -98,6 +99,34 @@ Window: base 2025-09-15, 75 return days from 2025-09-16 to 2025-12-31. All quali
 Buy and hold is slightly more volatile here. QQQ outperformed over the window, so its weight drifted above 50%, and QQQ is the more volatile asset.
 
 Regenerate the table with the `qra report` command above.
+
+### Confidence interval for the mean return (`--ci`)
+
+`qra report ... --ci` prints a second table: for each strategy, the annualized mean daily return (daily mean × 252) and its 95% moving-block bootstrap percentile interval. Daily returns show short-term autocorrelation and volatility clustering, so the bootstrap resamples blocks of consecutive days instead of single days (`src/qra/bootstrap.py`). The block length defaults to ceil(days^(1/3)). The output prints the level, the block length L, the number of resamples B and the seed, and the same arguments reproduce the interval exactly. `--block-len`, `--n-boot`, `--level` and `--seed` override the defaults.
+
+Annualized mean daily return, with the 95% interval in parentheses (B = 2000, seed = 0):
+
+| Strategy | 75 days, 2025-09-16 to 2025-12-31 (L = 5) | 4,023 days, 2010-01-05 to 2025-12-31 (L = 16) |
+|---|---:|---:|
+| SPY | 13.14% (−24.45%, 54.74%) | 14.53% (7.46%, 22.12%) |
+| 50% SPY / 50% QQQ, daily rebalance | 13.99% (−30.95%, 64.13%) | 16.86% (9.30%, 25.10%) |
+| 50% SPY / 50% QQQ, buy and hold | 13.94% (−31.07%, 64.09%) | 17.18% (9.47%, 25.63%) |
+
+The first column comes from the Quick start command. The second comes from `qra report --tickers SPY QQQ --weights 0.5 0.5 --benchmark SPY --start 2010-01-01 --end 2025-12-31 --ci`.
+
+- **What 75 days can and cannot show.** Every interval contains zero and is 80–95 percentage points wide. The window cannot tell whether the expected return is positive or negative, so the 13–14% means are mostly noise.
+- **The long window.** All three intervals exclude zero, so over 2010–2025 the mean daily return was positive with high confidence.
+- **Comparing strategies.** Overlapping intervals do not show that the portfolio and SPY performed alike. That question needs an interval for the daily return difference, resampled with the same blocks for both series. This is not implemented yet.
+
+**Verification.**
+- Running the long-window command again printed identical output. With `--seed 1`, SPY's bounds moved by about 0.3 percentage points, to (7.16%, 21.85%), which is the size of the resampling noise at B = 2000.
+- An earlier standalone script with the same L and B gave SPY 14.53% (6.84%, 21.63%). The point estimate is identical, and the bounds differ by about 0.5 percentage points, the same order as the change from `--seed 1`.
+
+**Known limitations:**
+- Percentile intervals tend to be too narrow in small samples, so the 75-day intervals still understate the uncertainty.
+- L = ceil(days^(1/3)) is a rule of thumb, not a data-driven choice.
+- The figure is the arithmetic mean daily return × 252. It is not the cumulative return in the table above, and it is not the compound annual growth rate (13.9% for SPY over 2010–2025).
+- 2010–2025 was mostly a bull market. The interval describes this sample and says nothing about other market regimes.
 
 ## S3 mirror and Athena
 
@@ -141,7 +170,8 @@ src/qra/
   ingest.py     Yahoo Finance download -> DB rows
   lake.py       Parquet export partitioned by year, fixed file names; DuckDB coverage query
   s3sync.py     mirror the Parquet lake to an S3 prefix (sync --delete semantics; local MD5 vs ETag)
-  report.py     performance table
+  bootstrap.py  moving-block bootstrap: resampled positions, CI of the mean daily return
+  report.py     performance table and mean-return CI table
   cli.py        `qra` command
   schema.sql    daily_market_prices, security_master, ticker_history (keys and constraints)
 tests/          pytest suite; test_security_master.py needs PostgreSQL (see Tests)
@@ -160,4 +190,5 @@ sql/athena/
 - [x] Docker Compose (PostgreSQL + app) for one-command reproduction
 - [x] Mirror the Parquet lake to S3 and query it with Athena
 - [x] Fixed export file names and content-based sync: unchanged years are not uploaded again
-- [ ] Block-bootstrap confidence interval for the mean daily excess return
+- [x] Moving-block bootstrap confidence interval for the annualized mean return (`report --ci`)
+- [ ] Bootstrap interval for the return difference, portfolio vs benchmark

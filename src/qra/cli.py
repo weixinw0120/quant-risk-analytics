@@ -52,7 +52,7 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 def cmd_report(args: argparse.Namespace) -> int:
     from qra import db, quality
-    from qra.report import performance_table
+    from qra.report import mean_return_ci_table, performance_table
 
     tickers = sorted(set(args.tickers) | {args.benchmark})
     with db.connect() as conn:
@@ -62,6 +62,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         print(f"quality checks failed: {list(issues)}; run `qra check` for details", file=sys.stderr)
         return 1
     prices = db.price_panel(quotes)
+
     table = performance_table(
         prices, _weights(args.tickers, args.weights), args.benchmark, args.expected_days
     )
@@ -70,6 +71,22 @@ def cmd_report(args: argparse.Namespace) -> int:
         f"base {a['base_date']:%Y-%m-%d}; returns {a['start']:%Y-%m-%d}..{a['end']:%Y-%m-%d} ({a['days']} days)"
     )
     print(table.to_string(float_format="{:.2%}".format))
+    if args.ci:
+        ci_table = mean_return_ci_table(
+            prices,
+            _weights(args.tickers, args.weights),
+            args.benchmark,
+            block_len=args.block_len,
+            n_boot=args.n_boot,
+            level=args.level,
+            seed=args.seed,
+        )
+        c = ci_table.attrs
+        print(
+            f"{c['level']:.0%} moving-block bootstrap CI of the annualized mean daily return "
+            f"(L={c['block_len']}, B={c['n_boot']}, seed={c['seed']})"
+        )
+        print(ci_table.to_string(float_format="{:.2%}".format))
     if args.csv:
         table.to_csv(args.csv)
         print(f"saved {args.csv}")
@@ -150,6 +167,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--expected-days", type=int, help="fail if the window has a different number of return days"
     )
     sp.add_argument("--csv", help="also write the table to this CSV path")
+    sp.add_argument(
+        "--ci", action="store_true", help="also print a bootstrap CI of the annualized mean daily return"
+    )
+    sp.add_argument("--block-len", type=int, help="moving-block length (default: ceil(days ** (1/3)))")
+    sp.add_argument("--n-boot", type=int, default=2000, help="bootstrap resamples (default: %(default)s)")
+    sp.add_argument("--level", type=float, default=0.95, help="confidence level (default: %(default)s)")
+    sp.add_argument("--seed", type=int, default=0, help="seed for the bootstrap (default: %(default)s)")
     sp.set_defaults(func=cmd_report)
 
     sp = sub.add_parser(
