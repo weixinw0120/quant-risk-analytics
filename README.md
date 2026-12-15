@@ -37,6 +37,43 @@ qra sync-s3 --src lake/daily_market_prices --bucket <bucket>
 
 PostgreSQL is the source of truth: it enforces keys and constraints and takes the upserts. The Parquet copy under `lake/` is read-only and is not committed. Each export replaces only the year partitions it writes, so re-running it does not duplicate rows. File names are fixed and the same data produces byte-identical files, so `sync-s3` uploads only the years whose content changed.
 
+## Daily schedule (Airflow)
+
+`dags/qra_daily.py` runs `ingest → check → report` for SPY and QQQ at 22:00 UTC on weekdays. It runs on Airflow 3.4.1 (`airflow standalone`) in the `airflow` Compose service, built from `Dockerfile.airflow`.
+
+```powershell
+docker compose build airflow
+docker compose up -d db airflow                                      # airflow starts once db is healthy
+docker compose exec airflow airflow dags list-import-errors          # expect "No data found"
+docker compose exec airflow airflow tasks render qra_daily ingest 2026-12-14   # the rendered command
+docker compose exec airflow airflow dags test qra_daily 2026-12-11   # one run in the foreground
+```
+
+The UI is at http://localhost:8080 (user `admin`). The generated password stays in the container: `docker compose exec airflow cat /opt/airflow/simple_auth_manager_passwords.json.generated`. New DAGs start paused, so unpause `qra_daily` in the UI before the scheduler will run it.
+
+| Task | Window (ds = the run's logical date, UTC) | Retries |
+|---|---|---|
+| `ingest` | ds − 10 days to ds (`--end` is ds + 1 because it is exclusive) | 2, 5 minutes apart |
+| `check` | ds − 10 days to ds, inclusive | none |
+| `report` | ds − 365 days to ds | 2, 5 minutes apart |
+
+- **Safe to re-run.** `ingest` upserts on (trade_date, ticker), and every date comes from the logical date through templates, never from the clock, so re-running a day gives the same result.
+- **10-day lookback.** A missed or failed run, a deleted row or a vendor correction is repaired by the next run.
+- **check is not retried.** Its failures are deterministic: a retry would fail the same way and only delay the alert. When it fails, `report` is marked `upstream_failed` and never runs on bad data.
+- **Timing.** 22:00 UTC is 17:00 EST or 18:00 EDT, one to two hours after the 16:00 ET close. 21:00 UTC would be the close itself in winter.
+- **One run at a time** (`max_active_runs=1`). Each task is idempotent, but a backfill would otherwise run several dates at once, and overlapping runs would download the same window in parallel.
+- **Isolation.** qra is installed in its own virtualenv (`/opt/qra-venv`), so its dependencies cannot conflict with Airflow's pinned ones. The container runs as the unprivileged `airflow` user.
+
+**Verification (2026-12-14).**
+- `dags test qra_daily 2026-12-11`: all three tasks succeeded. The report covered 251 days (base 2025-12-11): SPY 3.44% cumulative, 15.40% volatility, −11.46% max drawdown; 50/50 daily rebalance 3.31%, 19.43%, −15.76%.
+- Self-healing: after one QQQ row (2026-12-09) was deleted, `check` alone failed (`incomplete_dates`, 17 rows). The full DAG then re-ingested the window, and `check` passed with 18 rows.
+- Bad data: an extra SPY row on a Saturday (2026-12-05) made `check` fail. `report` was `upstream_failed`. `ingest` cannot remove the row, because an upsert never deletes.
+- A run with a logical date before `start_date` (2025-12-31) creates no task instances and is marked success.
+
+**Known limitations:**
+- If Yahoo has not published the day by 22:00 UTC, `ingest` and `check` both succeed, and `report` ends at the previous trading day without any warning. This is the same blind spot as the `qra check` limitation below. A freshness check is planned.
+- On 2026-12-14 Yahoo returned NaN for SPY's close. NaN passes `NOT NULL`, but the `valid_high` constraint rejected the row, so `ingest` failed and was retried. Dropping or reporting NaN rows before the write is planned.
+
 ## Tests
 
 Two kinds of tests:
@@ -175,6 +212,9 @@ src/qra/
   cli.py        `qra` command
   schema.sql    daily_market_prices, security_master, ticker_history (keys and constraints)
 tests/          pytest suite; test_security_master.py needs PostgreSQL (see Tests)
+dags/
+  qra_daily.py  Airflow DAG: ingest -> check -> report, weekdays 22:00 UTC
+Dockerfile.airflow  Airflow 3.4.1 image with qra in its own virtualenv (/opt/qra-venv)
 sql/athena/
   create_table.sql  Athena external table with partition projection (replace YOUR_BUCKET first)
   coverage.sql      rows, trading days, duplicates and date range per ticker and year
@@ -192,3 +232,5 @@ sql/athena/
 - [x] Fixed export file names and content-based sync: unchanged years are not uploaded again
 - [x] Moving-block bootstrap confidence interval for the annualized mean return (`report --ci`)
 - [ ] Bootstrap interval for the return difference, portfolio vs benchmark
+- [x] Daily Airflow DAG in Docker Compose: ingest → check → report with a 10-day lookback
+- [ ] Reject NaN prices in ingest, and add a freshness check (latest date = ds on trading days)

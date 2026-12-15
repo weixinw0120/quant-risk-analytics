@@ -1,0 +1,14 @@
+# Airflow 3.4.1 image that runs the qra_daily DAG. The DAG files are mounted from ./dags at run time.
+# qra gets its own virtualenv (/opt/qra-venv) so that its dependencies (pandas, pyarrow, duckdb, ...) cannot
+# conflict with Airflow's pinned ones; the DAG calls /opt/qra-venv/bin/qra by absolute path.
+FROM apache/airflow:3.4.1-python3.13
+
+USER root
+COPY pyproject.toml README.md /opt/qra/
+COPY src/ /opt/qra/src/
+# As root, `pip` in this image is a guard script that refuses to run, so use the venv's own pip.
+RUN python -m venv /opt/qra-venv \
+ && /opt/qra-venv/bin/pip install --no-cache-dir /opt/qra
+
+# Run as the unprivileged user the image's entrypoint expects.
+USER airflow

@@ -4,6 +4,14 @@
 #   docker compose run --rm qra qra ingest --tickers SPY QQQ --start 2025-01-01 --end 2026-01-01
 #   docker compose run --rm qra qra report --tickers SPY QQQ --weights 0.5 0.5 --benchmark SPY --start 2025-09-15 --end 2025-12-31 --expected-days 75
 #   docker compose down        (add -v to also delete the database volume)
+#
+# Airflow (qra_daily DAG; ./dags is mounted, so editing the DAG needs no rebuild):
+#   docker compose build airflow
+#   docker compose up -d db airflow
+#   docker compose exec airflow airflow dags list-import-errors           (expect "No data found")
+#   docker compose exec airflow airflow dags test qra_daily 2026-12-11    (one run in the foreground)
+#   UI: http://localhost:8080, user admin; the generated password stays in the container:
+#   docker compose exec airflow cat /opt/airflow/simple_auth_manager_passwords.json.generated
 
 services:
   db:
@@ -42,8 +50,25 @@ services:
     depends_on: 
       db:
         condition: service_healthy
-        
 
+  airflow:
+    build:
+      context: .
+      dockerfile: Dockerfile.airflow
+    command: ["standalone"]
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./dags:/opt/airflow/dags
+    environment:
+      PGHOST: db
+      PGPORT: 5432
+      PGDATABASE: quant_lab
+      PGUSER: user
+      PGPASSWORD: ${PGPASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
 
 volumes: 
   postgresqltest:
