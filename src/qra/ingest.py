@@ -13,13 +13,22 @@ def fetch_history(ticker: str, start: str, end: str) -> pd.DataFrame:
 
 
 def to_rows(history: pd.DataFrame, ticker: str) -> list[tuple]:
-    """Convert a yfinance history frame to tuples in db.QUOTE_COLUMNS order."""
+    """Convert a yfinance history frame to tuples in db.QUOTE_COLUMNS order.
+
+    Raises ValueError, naming the ticker and every bad date, if a required column holds NaN.
+    The database cannot be the safety net: PostgreSQL sorts NaN above every other number, so
+    a NaN high or adj_close satisfies all CHECK constraints.
+    """
     if history.empty:
         raise ValueError(f"no rows downloaded for {ticker}")
     required = ["Open", "High", "Low", "Close", "Adj Close", "Volume", "Dividends", "Stock Splits"]
     missing = [c for c in required if c not in history.columns]
     if missing:
         raise ValueError(f"{ticker}: history is missing columns {missing}")
+    nan_rows = history[history[required].isna().any(axis=1)]
+    if not nan_rows.empty:
+        dates = ", ".join(str(pd.Timestamp(ts).date()) for ts in nan_rows.index)
+        raise ValueError(f"{ticker}: NaN in a required column on {dates}")
     rows = []
     for ts, r in history.iterrows():
         rows.append(

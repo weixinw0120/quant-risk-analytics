@@ -1,3 +1,5 @@
+import datetime
+
 import pandas as pd
 
 from qra import quality
@@ -49,3 +51,37 @@ def test_missing_adj_close_is_reported():
     rows = CLEAN.copy()
     rows[1] = ("2025-09-16", "QQQ", 200, 202, 198, 201.0, None, 2000)
     assert len(quality.missing_values(quotes(rows))) == 1
+
+
+def test_all_fresh():
+    rows = CLEAN.copy()
+    as_of = datetime.date(2025, 9, 17)
+    data = quality.stale_tickers(quotes(rows), ["SPY", "QQQ"], as_of, 0)
+    assert data.size == 0
+
+
+def test_age_equal_to_limit_is_fresh():
+    rows = CLEAN.copy()
+    as_of = datetime.date(2025, 9, 18)
+    data = quality.stale_tickers(quotes(rows), ["SPY", "QQQ"], as_of, 1)
+    assert data.size == 0
+
+
+def test_ticker_without_rows_is_stale():
+    rows = [
+        ("2025-09-16", "QQQ", 200, 202, 198, 201.0, 200.0, 2000),
+        ("2025-09-17", "QQQ", 200, 202, 198, 199.0, 198.0, 2000),
+    ]
+
+    as_of = datetime.date(2025, 9, 17)
+    data = quality.stale_tickers(quotes(rows), ["SPY", "QQQ"], as_of, 1)
+    assert len(data["ticker"]) == 1
+    assert data["ticker"][0] == "SPY"
+
+
+def test_only_the_lagging_ticker_is_stale():
+    rows = CLEAN.copy()[:3]
+    as_of = datetime.date(2025, 9, 17)
+    data = quality.stale_tickers(quotes(rows), ["SPY", "QQQ"], as_of, 0)
+    assert data["ticker"].size == 1
+    assert data["ticker"][0] == "QQQ"

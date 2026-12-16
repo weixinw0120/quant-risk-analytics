@@ -57,12 +57,39 @@ def incomplete_dates(quotes: pd.DataFrame, tickers: list[str]) -> pd.DataFrame:
     ).reset_index(drop=True)
 
 
-def run_all(quotes: pd.DataFrame, tickers: list[str]) -> dict[str, pd.DataFrame]:
-    """Run every check; returns only the checks that found problems."""
+def run_all(
+    quotes: pd.DataFrame, tickers: list[str], as_of=None, max_age_days=None
+) -> dict[str, pd.DataFrame]:
+    """Run every check; returns only the checks that found problems.
+
+    The freshness check (stale_tickers) runs only when both as_of and max_age_days are given.
+    """
     results = {
         "duplicate_keys": duplicate_keys(quotes),
         "missing_values": missing_values(quotes),
         "invalid_ohlc": invalid_ohlc(quotes),
         "incomplete_dates": incomplete_dates(quotes, tickers),
     }
+    if as_of is not None and max_age_days is not None:
+        results["stale_tickers"] = stale_tickers(quotes, tickers, as_of, int(max_age_days))
     return {name: df for name, df in results.items() if not df.empty}
+
+
+def stale_tickers(quotes: pd.DataFrame, tickers: list[str], as_of, max_age_days: int) -> pd.DataFrame:
+    """Tickers whose newest row is more than max_age_days calendar days before as_of.
+
+    A ticker with no rows at all is stale too, with last_date NaT: the other checks only look
+    at rows that exist, so an empty table would pass them. Weekends and holidays count as
+    days, so the limit must cover the longest normal gap between sessions.
+    """
+    stale_t = pd.DataFrame(columns=["ticker", "last_date", "age_days"])
+    for ticker in tickers:
+        last_day = quotes[quotes["ticker"] == ticker]["trade_date"].max()
+
+        as_of = pd.Timestamp(as_of)
+        delta = as_of - last_day
+        age_days = delta.days
+
+        if age_days > max_age_days or last_day is pd.NaT:
+            stale_t.loc[len(stale_t)] = [ticker, last_day, age_days]
+    return stale_t

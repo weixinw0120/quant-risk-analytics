@@ -188,3 +188,62 @@ def test_s3_sync_different_content_same_size(tmp_path, s3, create_local_files):
     to_upload, _ = sync_dir(s3, create_local_files, "test-bucket", "daily_market_prices")
     assert s3.get_object(Bucket="test-bucket", Key=key)["Body"].read() == b"b" * (1 * 10)
     assert to_upload == ["daily_market_prices/year=2024/1.parquet"]
+
+
+def test_s3_sync_exceed_max_delete(s3, create_local_files):
+    _, _ = sync_dir(s3, create_local_files, "test-bucket", "daily_market_prices")
+    for f_path in create_local_files.rglob("*.parquet"):
+        f_path.unlink()
+    file_path = create_local_files / f"year={2024}" / "1.parquet"
+    data = b"a" * (1 * 10)
+    file_path.write_bytes(data)
+    remote = remote_files(s3, "test-bucket", "daily_market_prices")
+    with pytest.raises(ValueError):
+        _, _ = sync_dir(s3, create_local_files, "test-bucket", "daily_market_prices", max_delete=2)
+
+    remote2 = remote_files(s3, "test-bucket", "daily_market_prices")
+    assert remote == remote2
+
+
+def test_s3_sync_within_max_delete(s3, create_local_files):
+    _, _ = sync_dir(s3, create_local_files, "test-bucket", "daily_market_prices")
+    for f_path in create_local_files.rglob("*.parquet"):
+        f_path.unlink()
+    file_path = create_local_files / f"year={2024}" / "1.parquet"
+    data = b"b" * (1 * 10)
+    file_path.write_bytes(data)
+    _, _ = sync_dir(
+        s3, create_local_files, "test-bucket", "daily_market_prices", dry_run=False, max_delete=1000
+    )
+    local = local_files(create_local_files, "daily_market_prices")
+    remote = remote_files(s3, "test-bucket", "daily_market_prices")
+    assert local == remote
+
+
+def test_cli_s3_sync_refuses_too_many_deletes(s3, create_local_files, capsys):
+    _, _ = sync_dir(s3, create_local_files, "test-bucket", "daily_market_prices")
+    for f_path in create_local_files.rglob("*.parquet"):
+        f_path.unlink()
+    file_path = create_local_files / f"year={2024}" / "1.parquet"
+    data = b"a" * (1 * 10)
+    file_path.write_bytes(data)
+    remote = remote_files(s3, "test-bucket", "daily_market_prices")
+    cmd_line = [
+        "sync-s3",
+        "--src",
+        str(create_local_files),
+        "--bucket",
+        "test-bucket",
+        "--prefix",
+        "daily_market_prices",
+        "--max-delete",
+        "0",
+    ]
+
+    return_code = main(cmd_line)
+    assert return_code == 1
+    remote2 = remote_files(s3, "test-bucket", "daily_market_prices")
+    assert remote == remote2
+
+    captured = capsys.readouterr()
+    assert "nothing was changed" in captured.err

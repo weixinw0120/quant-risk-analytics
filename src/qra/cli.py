@@ -41,7 +41,7 @@ def cmd_check(args: argparse.Namespace) -> int:
 
     with db.connect() as conn:
         quotes = db.load_quotes(conn, args.tickers, args.start, args.end)
-    issues = quality.run_all(quotes, args.tickers)
+    issues = quality.run_all(quotes, args.tickers, args.end, args.max_age_days)
     print(f"checked {len(quotes)} rows for {args.tickers} {args.start}..{args.end}")
     for name, df in issues.items():
         print(f"\n[FAIL] {name}: {len(df)} row(s)\n{df.to_string(index=False)}")
@@ -120,7 +120,9 @@ def cmd_sync_s3(args: argparse.Namespace) -> int:
 
     client = boto3.client("s3")  # credentials and region come from the environment (AWS_PROFILE)
     try:
-        to_upload, to_delete = s3sync.sync_dir(client, args.src, args.bucket, args.prefix, args.dry_run)
+        to_upload, to_delete = s3sync.sync_dir(
+            client, args.src, args.bucket, args.prefix, args.dry_run, args.max_delete
+        )
     except ValueError as e:
         print(e, file=sys.stderr)
         return 1
@@ -157,6 +159,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("check", help="run data-quality checks; exit 1 on failure")
     window(sp)
+    sp.add_argument(
+        "--max-age-days",
+        type=int,
+        help="fail if a ticker's newest row is more than this many calendar days before --end "
+        "(default: not checked)",
+    )
     sp.set_defaults(func=cmd_check)
 
     sp = sub.add_parser("report", help="benchmark vs portfolio performance table")
@@ -191,6 +199,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--prefix", default="daily_market_prices", help="key prefix in the bucket (default: %(default)s)"
     )
     sp.add_argument("--dry-run", action="store_true", help="print the plan without uploading or deleting")
+    sp.add_argument(
+        "--max-delete",
+        type=int,
+        help="refuse to sync if it would delete more than this many objects (default: no limit)",
+    )
     sp.set_defaults(func=cmd_sync_s3)
     return p
 

@@ -10,6 +10,9 @@ SSE-KMS. ``upload_file`` switches to multipart above 8 MB, and the ETag then end
 ``-<number of parts>``. Such objects never match, so they are uploaded again on every sync:
 the error goes toward extra uploads, never toward skipping a changed file.
 
+Mirroring deletes, so an unattended job should pass ``max_delete`` to ``sync_dir``: a plan with
+more deletes than that is refused before anything in S3 changes.
+
 The caller passes in a boto3 S3 client; this module never reads or stores credentials.
 """
 
@@ -70,13 +73,16 @@ def plan_sync(local: dict[str, str], remote: dict[str, str]) -> tuple[list[str],
 
 
 def sync_dir(
-    client, root: str | Path, bucket: str, prefix: str, dry_run: bool = False
+    client, root: str | Path, bucket: str, prefix: str, dry_run: bool = False, max_delete=None
 ) -> tuple[list[str], list[str]]:
     """Make s3://bucket/prefix/ match root and return the plan (to_upload, to_delete).
 
     Raises ValueError, without touching S3, if root holds no Parquet files: a wrong or empty
-    path would otherwise delete everything under the prefix. With dry_run=True only the plan
-    is returned. Uploads run before deletes.
+    path would otherwise delete everything under the prefix. Also raises ValueError, before any
+    upload or delete, if the plan deletes more than max_delete objects: an incomplete local lake
+    must not erase history in S3. max_delete=0 forbids deletes; None means no limit.
+
+    With dry_run=True only the plan is returned, whatever its size. Uploads run before deletes.
     """
     root = Path(root)
     prefix = prefix.rstrip("/") + "/"
@@ -88,7 +94,10 @@ def sync_dir(
     plan = plan_sync(local_files_dict, remote_files_dict)
     if dry_run:
         return plan
-
+    if max_delete is not None and len(plan[1]) > max_delete:
+        raise ValueError(
+            f"sync would delete {len(plan[1])} object(s), but max_delete is {max_delete}; nothing was changed"
+        )
     to_upload, to_delete = plan
     for key in to_upload:
         local_path = str(root.joinpath(key.removeprefix(prefix)))
