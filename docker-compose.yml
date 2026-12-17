@@ -12,6 +12,7 @@
 #   docker compose exec airflow airflow dags test qra_daily 2026-12-11    (one run in the foreground)
 #   UI: http://localhost:8080, user admin; the generated password stays in the container:
 #   docker compose exec airflow cat /opt/airflow/simple_auth_manager_passwords.json.generated
+# The sync-s3 task needs AWS_PROFILE and QRA_S3_BUCKET in .env; without a bucket it is skipped.
 
 services:
   db:
@@ -60,12 +61,15 @@ services:
       - "8080:8080"
     volumes:
       - ./dags:/opt/airflow/dags
+      - ~/.aws:/home/airflow/.aws:ro
     environment:
       PGHOST: db
       PGPORT: 5432
       PGDATABASE: quant_lab
       PGUSER: user
       PGPASSWORD: ${PGPASSWORD}
+      AWS_PROFILE: ${AWS_PROFILE:-default}
+      QRA_S3_BUCKET: ${QRA_S3_BUCKET:-}
     depends_on:
       db:
         condition: service_healthy

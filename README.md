@@ -1,6 +1,6 @@
 # Quant Strategy Validation & Risk Analytics
 
-A small, reproducible pipeline that loads daily ETF prices into PostgreSQL, checks data quality, and produces a benchmark-vs-portfolio performance table. A read-only Parquet copy is queried locally with DuckDB and mirrored to S3 for Athena. Every metric is covered by hand-checkable unit tests.
+A small, reproducible pipeline that loads daily ETF prices into PostgreSQL, checks data quality, and produces a benchmark-vs-portfolio performance table. A read-only Parquet copy is queried locally with DuckDB and mirrored to S3 for Athena. An Airflow DAG runs the whole pipeline every weekday. Every metric is covered by hand-checkable unit tests.
 
 ```
 Yahoo Finance ──ingest──▶ PostgreSQL (daily_market_prices) ──check──▶ quality report
@@ -39,7 +39,14 @@ PostgreSQL is the source of truth: it enforces keys and constraints and takes th
 
 ## Daily schedule (Airflow)
 
-`dags/qra_daily.py` runs `ingest → check → report` for SPY and QQQ at 22:00 UTC on weekdays. It runs on Airflow 3.4.1 (`airflow standalone`) in the `airflow` Compose service, built from `Dockerfile.airflow`.
+`dags/qra_daily.py` runs at 22:00 UTC on weekdays for SPY and QQQ:
+
+```
+ingest ──▶ check ──┬──▶ report
+                   └──▶ export-parquet ──▶ sync-s3
+```
+
+It runs on Airflow 3.4.1 (`airflow standalone`) in the `airflow` Compose service, built from `Dockerfile.airflow`.
 
 ```powershell
 docker compose build airflow
@@ -49,17 +56,32 @@ docker compose exec airflow airflow tasks render qra_daily ingest 2026-12-14   #
 docker compose exec airflow airflow dags test qra_daily 2026-12-11   # one run in the foreground
 ```
 
+**First run with S3.** Set `AWS_PROFILE` and `QRA_S3_BUCKET` in `.env` (without a bucket, `sync-s3` is skipped). A new database is empty, so load the full history and look at the plan before the DAG writes to S3:
+
+```powershell
+docker compose exec airflow /opt/qra-venv/bin/qra init-db
+docker compose exec airflow /opt/qra-venv/bin/qra ingest --tickers SPY QQQ --start 2010-01-01 --end <tomorrow>
+docker compose exec airflow /opt/qra-venv/bin/qra export-parquet --out /tmp/full
+docker compose exec airflow /opt/qra-venv/bin/qra sync-s3 --src /tmp/full --bucket <bucket> --dry-run   # expect 0 deletes
+```
+
 The UI is at http://localhost:8080 (user `admin`). The generated password stays in the container: `docker compose exec airflow cat /opt/airflow/simple_auth_manager_passwords.json.generated`. New DAGs start paused, so unpause `qra_daily` in the UI before the scheduler will run it.
 
 | Task | Window (ds = the run's logical date, UTC) | Retries |
 |---|---|---|
 | `ingest` | ds − 10 days to ds (`--end` is ds + 1 because it is exclusive) | 2, 5 minutes apart |
-| `check` | ds − 10 days to ds, inclusive | none |
+| `check` | ds − 10 days to ds, inclusive; newest row at most 3 days before ds | none |
 | `report` | ds − 365 days to ds | 2, 5 minutes apart |
+| `export-parquet` | the whole table | 2, 5 minutes apart |
+| `sync-s3` | the whole lake, `--max-delete 0` | 2, 5 minutes apart |
 
-- **Safe to re-run.** `ingest` upserts on (trade_date, ticker), and every date comes from the logical date through templates, never from the clock, so re-running a day gives the same result.
+- **Safe to re-run.** `ingest` upserts on (trade_date, ticker), and every date comes from the logical date through templates, never from the clock. `export-parquet` and `sync-s3` publish the table as it is now, so re-running them with unchanged data uploads nothing.
 - **10-day lookback.** A missed or failed run, a deleted row or a vendor correction is repaired by the next run.
-- **check is not retried.** Its failures are deterministic: a retry would fail the same way and only delay the alert. When it fails, `report` is marked `upstream_failed` and never runs on bad data.
+- **check is not retried.** Its failures are deterministic: a retry would fail the same way and only delay the alert. When it fails, `report`, `export-parquet` and `sync-s3` are marked `upstream_failed`, so bad data reaches neither the report nor S3.
+- **Freshness limit of 3 days.** On a Monday holiday the newest row is Friday's, 3 calendar days old. A lower limit would fail on every long weekend.
+- **Why the lake is not the repository's `./lake`.** The DAG exports to a directory inside the container. If the database is incomplete, whole year files are missing there, the plan contains deletes, and `--max-delete 0` refuses it. Exporting an incomplete database over a complete lake would only shrink one year file: no deletes, so nothing would stop it.
+- **AWS credentials.** `~/.aws` is mounted read-only, and `AWS_PROFILE` picks the profile. No key is in the image, the Compose file or the repository. This is for a local machine; on AWS the task should use an IAM role with temporary credentials.
+- **10-minute timeout on every task.** A task that hangs never fails, and with one run at a time it would block every later day.
 - **Timing.** 22:00 UTC is 17:00 EST or 18:00 EDT, one to two hours after the 16:00 ET close. 21:00 UTC would be the close itself in winter.
 - **One run at a time** (`max_active_runs=1`). Each task is idempotent, but a backfill would otherwise run several dates at once, and overlapping runs would download the same window in parallel.
 - **Isolation.** qra is installed in its own virtualenv (`/opt/qra-venv`), so its dependencies cannot conflict with Airflow's pinned ones. The container runs as the unprivileged `airflow` user.
@@ -70,9 +92,21 @@ The UI is at http://localhost:8080 (user `admin`). The generated password stays 
 - Bad data: an extra SPY row on a Saturday (2026-12-05) made `check` fail. `report` was `upstream_failed`. `ingest` cannot remove the row, because an upsert never deletes.
 - A run with a logical date before `start_date` (2025-12-31) creates no task instances and is marked success.
 
+**Verification (2026-12-16), with S3.**
+- Incomplete database (rows from 2025-12-01 only): the dry run planned 2 uploads and 15 deletes, which `--max-delete 0` refuses.
+- After loading 2010-01-01 onwards, `dags test qra_daily 2026-12-15` uploaded 17 files and deleted 0. A second run uploaded 0 and deleted 0.
+- All 17 files changed although no price did. Yahoo's `adj_close` differs slightly from one download to the next: against the previous export, 6,592 of 8,520 rows differed, by at most one part in a million, and every other column was identical. A daily run reloads only 10 days, so it normally changes only the current year's file.
+- Athena returned 8,528 rows, no duplicates, 240 trading days per ticker in 2026, and 2026-12-15 as the latest date for both tickers.
+- Without a bucket, `sync-s3` is skipped and the run still succeeds.
+- Bad vendor data: that evening Yahoo returned NaN as the 2026-12-16 close. `ingest` failed with `SPY: NaN in a required column on 2026-12-16`, nothing downstream ran, and S3 did not change.
+
 **Known limitations:**
-- If Yahoo has not published the day by 22:00 UTC, `ingest` and `check` both succeed, and `report` ends at the previous trading day without any warning. This is the same blind spot as the `qra check` limitation below. A freshness check is planned.
-- On 2026-12-14 Yahoo returned NaN for SPY's close. NaN passes `NOT NULL`, but the `valid_high` constraint rejected the row, so `ingest` failed and was retried. Dropping or reporting NaN rows before the write is planned.
+- If Yahoo has not published the day by 22:00 UTC, every task succeeds and the report ends at the previous trading day. The freshness check only fails when the newest row is more than 3 days old. Catching a single missing day needs an exchange calendar.
+- Yahoo sometimes returns NaN for the latest close (seen on 2026-12-14 and 2026-12-16). `ingest` then fails after two retries, and the next day's 10-day window loads the missing day.
+- `--max-delete` counts files, not rows. It does not notice a year file that lost rows; comparing row counts per year before the sync is planned.
+- `export-parquet` and `sync-s3` share a directory, which works because all tasks run in one container. With tasks on separate workers, the lake would need shared storage.
+- A refused sync is retried twice although the result cannot change, which delays the alert by 10 minutes. The retries are kept because most S3 failures are temporary.
+- During testing, `export-parquet` hung once while writing the year partitions, without an error. 400 more runs of the same command did not reproduce it. The task timeout ends such a run, and the retry rewrites the partitions.
 
 ## Tests
 
@@ -89,7 +123,7 @@ docker compose up -d db
 $env:PGPORT = "5433"
 $env:PGUSER = "user"
 $env:QRA_DB_TESTS = "1"
-pytest -q                            # expected: 97 passed
+pytest -q                            # expected: 107 passed
 ```
 
 CI (GitHub Actions) starts a `postgres:16` service container and runs every test, including the database tests, on Python 3.12 and 3.13.
@@ -116,6 +150,9 @@ CI (GitHub Actions) starts a `postgres:16` service container and runs every test
 | `missing_values` | Nulls in price or volume columns. |
 | `invalid_ohlc` | Non-positive prices, negative volume, or low/high that do not bracket open/close. |
 | `incomplete_dates` | Dates where some requested tickers have a row and others do not. |
+| `stale_tickers` | Only with `--max-age-days N`: tickers whose newest row is more than N calendar days before `--end`, or that have no rows. |
+
+`qra ingest` also rejects a download with NaN in a required column and names the ticker and the dates. The database alone would not catch all of them: PostgreSQL treats NaN as larger than any number, so a NaN `high` or `adj_close` passes the constraints.
 
 **Known limitation:** a trading day that is missing for *every* ticker is invisible to these checks. `report --expected-days` guards a fixed window against that. A proper fix needs an exchange calendar (planned).
 
@@ -172,7 +209,7 @@ The first column comes from the Quick start command. The second comes from `qra 
 - **Why content, not size.** Changing one price can leave a Parquet file exactly as long as before, so a size comparison would skip a real change and Athena would keep returning the old value. A regression test rewrites a file with different bytes of the same length and checks that it is uploaded.
 - **Only changed years are uploaded.** Export file names are fixed (`year=YYYY/part-0.parquet`), and the same data produces byte-identical files, so syncing a re-export of unchanged data does nothing. A dividend is different: `adj_close` is back-adjusted, so every year's file changes and all of them are uploaded.
 - **Why delete.** File names are fixed now, but S3 can still hold files that no longer exist locally: files left from an earlier naming scheme, or a year that is no longer exported (for example after a later start date). A leftover file in a current partition would make Athena count its rows twice, and a dropped year would stay in query results.
-- **Guardrails.** The command refuses to run (exit code 1) when the source directory holds no Parquet files, because mirroring an empty directory would delete the whole prefix. `--dry-run` prints the plan without changing anything. Uploads run before deletes.
+- **Guardrails.** The command refuses to run (exit code 1) when the source directory holds no Parquet files, because mirroring an empty directory would delete the whole prefix. `--max-delete N` refuses a plan with more than N deletes before anything changes. `--dry-run` prints the plan without changing anything. Uploads run before deletes.
 - **Credentials.** They come from the environment (`AWS_PROFILE`), so no key appears in the code or on the command line.
 
 **Verification (2026-12-09).** After a fresh export, the plan was 16 uploads and 16 deletes: all 16 year partitions got new file names. An immediate second run changed nothing. Athena, over an external table partitioned by `year`, returned 4,274 rows in total and 252 SPY trading days in 2024, the same as the local DuckDB coverage query.
@@ -213,7 +250,7 @@ src/qra/
   schema.sql    daily_market_prices, security_master, ticker_history (keys and constraints)
 tests/          pytest suite; test_security_master.py needs PostgreSQL (see Tests)
 dags/
-  qra_daily.py  Airflow DAG: ingest -> check -> report, weekdays 22:00 UTC
+  qra_daily.py  Airflow DAG, weekdays 22:00 UTC: ingest -> check -> report, and check -> export-parquet -> sync-s3
 Dockerfile.airflow  Airflow 3.4.1 image with qra in its own virtualenv (/opt/qra-venv)
 sql/athena/
   create_table.sql  Athena external table with partition projection (replace YOUR_BUCKET first)
@@ -233,4 +270,6 @@ sql/athena/
 - [x] Moving-block bootstrap confidence interval for the annualized mean return (`report --ci`)
 - [ ] Bootstrap interval for the return difference, portfolio vs benchmark
 - [x] Daily Airflow DAG in Docker Compose: ingest → check → report with a 10-day lookback
-- [ ] Reject NaN prices in ingest, and add a freshness check (latest date = ds on trading days)
+- [x] Reject NaN prices in ingest; freshness check; S3 delete limit
+- [x] The DAG publishes the Parquet lake to S3 after `check` passes
+- [ ] Compare row counts per year with the last export before syncing
