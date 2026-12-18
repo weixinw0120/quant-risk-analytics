@@ -9,7 +9,8 @@ neither the report nor S3. Every date comes from the run's logical date (ds).
 
 export-parquet and sync-s3 have no date window: they publish the whole table as it is now. The lake is
 written inside the container, not to the repository's ./lake, so an incomplete database shows up as
-missing year files and --max-delete 0 refuses the sync.
+missing year files and --max-delete 0 refuses the sync. A year file that only lost rows means no
+delete; --refuse-shrink refuses that sync.
 """
 
 from datetime import timedelta
@@ -68,7 +69,7 @@ with DAG(
         echo "QRA_S3_BUCKET not set, skipping"
         exit 99
     fi
-    {QRA} sync-s3 --src {LAKE_PATH} --bucket "$QRA_S3_BUCKET" --max-delete 0
+    {QRA} sync-s3 --src {LAKE_PATH} --bucket "$QRA_S3_BUCKET" --max-delete 0 --refuse-shrink
     """,
     )
 

@@ -11,13 +11,19 @@ SSE-KMS. ``upload_file`` switches to multipart above 8 MB, and the ETag then end
 the error goes toward extra uploads, never toward skipping a changed file.
 
 Mirroring deletes, so an unattended job should pass ``max_delete`` to ``sync_dir``: a plan with
-more deletes than that is refused before anything in S3 changes.
+more deletes than that is refused before anything in S3 changes. ``max_delete`` counts files,
+not rows, so it does not notice a year file that lost rows. With ``refuse_shrink=True`` every
+file that would overwrite an existing object is compared with it by Parquet row count, and if
+any has fewer rows the whole sync is refused, also before anything changes.
 
 The caller passes in a boto3 S3 client; this module never reads or stores credentials.
 """
 
 import hashlib
+import io
 from pathlib import Path
+
+import pyarrow.parquet as pq
 
 
 def local_files(root: str | Path, prefix: str) -> dict[str, str]:
@@ -73,7 +79,13 @@ def plan_sync(local: dict[str, str], remote: dict[str, str]) -> tuple[list[str],
 
 
 def sync_dir(
-    client, root: str | Path, bucket: str, prefix: str, dry_run: bool = False, max_delete=None
+    client,
+    root: str | Path,
+    bucket: str,
+    prefix: str,
+    dry_run: bool = False,
+    max_delete=None,
+    refuse_shrink: bool = False,
 ) -> tuple[list[str], list[str]]:
     """Make s3://bucket/prefix/ match root and return the plan (to_upload, to_delete).
 
@@ -82,7 +94,12 @@ def sync_dir(
     upload or delete, if the plan deletes more than max_delete objects: an incomplete local lake
     must not erase history in S3. max_delete=0 forbids deletes; None means no limit.
 
-    With dry_run=True only the plan is returned, whatever its size. Uploads run before deletes.
+    With refuse_shrink=True, also raises ValueError before any upload or delete if a file that
+    would overwrite an existing object has fewer rows than that object. Only those objects are
+    downloaded; new keys are not compared. Off by default; the daily DAG turns it on.
+
+    With dry_run=True only the plan is returned, whatever its size, and no rows are compared.
+    Uploads run before deletes.
     """
     root = Path(root)
     prefix = prefix.rstrip("/") + "/"
@@ -99,6 +116,15 @@ def sync_dir(
             f"sync would delete {len(plan[1])} object(s), but max_delete is {max_delete}; nothing was changed"
         )
     to_upload, to_delete = plan
+    if refuse_shrink:
+        # Files that would overwrite an existing object; a new key cannot shrink anything.
+        keys = set(remote_files_dict.keys()).intersection(set(to_upload))
+        remote_r = remote_rows(client, bucket, keys)
+        local_r = local_rows(keys, root, prefix)
+        shrunk = find_shrunk(local_r, remote_r)
+        if shrunk:
+            detail = ", ".join(f"{key}: {remote} -> {local} rows" for key, remote, local in shrunk)
+            raise ValueError(f"sync would shrink {len(shrunk)} file(s) ({detail}); nothing was changed")
     for key in to_upload:
         local_path = str(root.joinpath(key.removeprefix(prefix)))
         client.upload_file(local_path, bucket, key)
@@ -107,3 +133,47 @@ def sync_dir(
         client.delete_object(Bucket=bucket, Key=key)
 
     return plan
+
+
+def parquet_rows(source) -> int:
+    """Return the row count stored in a Parquet file's footer, without reading the data.
+
+    source is a path or a binary file-like object such as io.BytesIO.
+    """
+    pf = pq.ParquetFile(source)
+    return pf.metadata.num_rows
+
+
+def find_shrunk(local_rows: dict[str, int], remote_rows: dict[str, int]) -> list[tuple[str, int, int]]:
+    """Return (key, remote rows, local rows) for each key in both maps with fewer rows locally.
+
+    Sorted by key. Keys on only one side are ignored. Pure function.
+    """
+    total_keys = set(local_rows.keys()).intersection(set(remote_rows.keys()))
+    total_keys = sorted(total_keys)
+    res = []
+    for key in total_keys:
+        if local_rows[key] < remote_rows[key]:
+            res.append((key, remote_rows[key], local_rows[key]))
+    return res
+
+
+def remote_rows(client, bucket: str, keys) -> dict[str, int]:
+    """Map each key to the row count of its S3 object, downloaded with get_object."""
+    res = {}
+    for key in keys:
+        resp = client.get_object(Bucket=bucket, Key=key)
+        data = resp["Body"].read()
+        rows = parquet_rows(io.BytesIO(data))
+        res[key] = rows
+    return res
+
+
+def local_rows(keys, root: str | Path, prefix: str) -> dict[str, int]:
+    """Map each key to the row count of its local file: root joined with the key minus prefix."""
+    res = {}
+    for key in keys:
+        f_path = str(Path(root).joinpath(key.removeprefix(prefix)))
+        rows = parquet_rows(f_path)
+        res[key] = rows
+    return res

@@ -121,7 +121,7 @@ def cmd_sync_s3(args: argparse.Namespace) -> int:
     client = boto3.client("s3")  # credentials and region come from the environment (AWS_PROFILE)
     try:
         to_upload, to_delete = s3sync.sync_dir(
-            client, args.src, args.bucket, args.prefix, args.dry_run, args.max_delete
+            client, args.src, args.bucket, args.prefix, args.dry_run, args.max_delete, args.refuse_shrink
         )
     except ValueError as e:
         print(e, file=sys.stderr)
@@ -203,6 +203,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-delete",
         type=int,
         help="refuse to sync if it would delete more than this many objects (default: no limit)",
+    )
+    sp.add_argument(
+        "--refuse-shrink",
+        action="store_true",
+        help="refuse to sync if a file would overwrite an S3 object that has more Parquet rows",
     )
     sp.set_defaults(func=cmd_sync_s3)
     return p
