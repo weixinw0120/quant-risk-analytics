@@ -39,7 +39,9 @@ services:
 
   qra:
 
-    build: .
+    build:
+      context: .
+      target: runtime
 
     environment:
       PGHOST: db

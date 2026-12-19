@@ -35,6 +35,15 @@ qra sync-s3 --src lake/daily_market_prices --bucket <bucket> --dry-run   # print
 qra sync-s3 --src lake/daily_market_prices --bucket <bucket>
 ```
 
+The `Dockerfile` has two stages:
+
+```powershell
+docker build --target runtime -t qra:runtime .    # qra and its runtime dependencies only
+docker run --rm qra:runtime qra demo
+docker build --target test -t qra:test .          # runtime + dev tools, tests/ and sql/
+docker run --rm qra:test                          # the offline test suite, inside the container
+```
+
 PostgreSQL is the source of truth: it enforces keys and constraints and takes the upserts. The Parquet copy under `lake/` is read-only and is not committed. Each export replaces only the year partitions it writes, so re-running it does not duplicate rows. File names are fixed and the same data produces byte-identical files, so `sync-s3` uploads only the years whose content changed.
 
 ## Daily schedule (Airflow)
@@ -112,7 +121,7 @@ The UI is at http://localhost:8080 (user `admin`). The generated password stays 
 
 Two kinds of tests:
 
-- **Offline unit tests** need no database. They cover the metrics (also cross-checked against `empyrical-reloaded`), portfolio construction, data-quality checks, the pandera quote schema, reconciliation, the ingest and CLI layer, the packaged `schema.sql`, and the Parquet export. The Parquet tests check the read-back, the year partitions, idempotency, and that exporting the same data twice gives the same file names and byte-identical files, and compare the DuckDB coverage query with pandas. The S3 sync tests (`tests/test_s3sync.py`) run against moto's in-memory S3, so they need no network or credentials. They cover the upload/delete plan, re-uploading a file whose content changed but whose size did not, forward-slash keys on Windows, idempotency, removing a stray file under the prefix while leaving other prefixes alone, the empty-directory guard, `--dry-run`, pagination (by counting requests) and the `sync-s3` command. The row-count guard tests write real Parquet files: a shrunk file is refused and the ETags in S3 stay the same, a grown file and a new year both pass, the guard is off by default, and the command exits with 1 and prints both counts. The Athena queries in `sql/athena/` run unchanged on DuckDB against a small lake (`tests/test_athena_sql.py`): coverage must find a duplicated row, and freshness must flag a ticker whose last day is ten days old. The bootstrap tests (`tests/test_bootstrap.py`) check the resampled positions (shape, range, contiguous blocks, the last start reachable), the cases with only one possible answer (block length equal to the sample size, a constant series), shift and scale equivariance, reproducibility for a given seed, a wider interval at a higher level, the default block length and input validation. Each test was seen failing on a deliberately broken implementation. `tests/test_report.py` checks the strategy rows (order, and each label against its return series), the CI table (the same rows as the performance table, the ×252 annualization, the recorded block length) and the new `report` arguments.
+- **Offline unit tests** need no database. They cover the metrics (also cross-checked against `empyrical-reloaded`), portfolio construction, data-quality checks, the pandera quote schema, reconciliation, the ingest and CLI layer (including `qra --version`), the packaged `schema.sql`, and the Parquet export. The Parquet tests check the read-back, the year partitions, idempotency, and that exporting the same data twice gives the same file names and byte-identical files, and compare the DuckDB coverage query with pandas. The S3 sync tests (`tests/test_s3sync.py`) run against moto's in-memory S3, so they need no network or credentials. They cover the upload/delete plan, re-uploading a file whose content changed but whose size did not, forward-slash keys on Windows, idempotency, removing a stray file under the prefix while leaving other prefixes alone, the empty-directory guard, `--dry-run`, pagination (by counting requests) and the `sync-s3` command. The row-count guard tests write real Parquet files: a shrunk file is refused and the ETags in S3 stay the same, a grown file and a new year both pass, the guard is off by default, and the command exits with 1 and prints both counts. The Athena queries in `sql/athena/` run unchanged on DuckDB against a small lake (`tests/test_athena_sql.py`): coverage must find a duplicated row, and freshness must flag a ticker whose last day is ten days old. The bootstrap tests (`tests/test_bootstrap.py`) check the resampled positions (shape, range, contiguous blocks, the last start reachable), the cases with only one possible answer (block length equal to the sample size, a constant series), shift and scale equivariance, reproducibility for a given seed, a wider interval at a higher level, the default block length and input validation. Each test was seen failing on a deliberately broken implementation. `tests/test_report.py` checks the strategy rows (order, and each label against its return series), the CI table (the same rows as the performance table, the ×252 annualization, the recorded block length) and the new `report` arguments.
 - **Database tests** (`tests/test_security_master.py`) cover the security master and point-in-time ticker lookups (FB → META), plus the foreign-key and `CHECK` constraints. They are skipped unless `QRA_DB_TESTS=1`. Each test runs in one transaction that is rolled back, so the database is left unchanged.
 
 Run the database tests locally against the Docker Compose database (port 5433, user `user`):
@@ -123,10 +132,14 @@ docker compose up -d db
 $env:PGPORT = "5433"
 $env:PGUSER = "user"
 $env:QRA_DB_TESTS = "1"
-pytest -q                            # expected: 107 passed
+pytest -q                            # expected: 118 passed
 ```
 
-CI (GitHub Actions) starts a `postgres:16` service container and runs every test, including the database tests, on Python 3.12 and 3.13.
+CI (`.github/workflows/ci.yml`, GitHub Actions) has three jobs:
+
+- `test` starts a `postgres:16` service container and runs every test, including the database tests, on Python 3.12 and 3.13.
+- `image` builds the `test` stage and runs the offline suite inside the container, on every push.
+- `publish` runs only for version tags such as `v0.13.0`, after the other two. It builds the `runtime` stage, stops if the tag does not match `qra --version`, and pushes the image to the GitHub Container Registry under the version number and `latest`.
 
 ## Methodology
 
@@ -255,7 +268,9 @@ src/qra/
 tests/          pytest suite; test_security_master.py needs PostgreSQL (see Tests)
 dags/
   qra_daily.py  Airflow DAG, weekdays 22:00 UTC: ingest -> check -> report, and check -> export-parquet -> sync-s3
+Dockerfile      two stages: runtime (qra only) and test (adds dev tools, tests/ and sql/)
 Dockerfile.airflow  Airflow 3.4.1 image with qra in its own virtualenv (/opt/qra-venv)
+.github/workflows/ci.yml  test, image and publish jobs
 sql/athena/
   create_table.sql  Athena external table with partition projection (replace YOUR_BUCKET first)
   coverage.sql      rows, trading days, duplicates and date range per ticker and year

@@ -7,6 +7,8 @@ import sys
 
 import pandas as pd
 
+from qra import __version__
+
 
 def _weights(tickers: list[str], weights: list[float] | None) -> dict[str, float]:
     if weights is None:
@@ -143,6 +145,7 @@ def cmd_sync_s3(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="qra", description="Quant strategy validation & risk analytics")
+    p.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
 
     sub.add_parser("init-db", help="create tables if missing").set_defaults(func=cmd_init_db)

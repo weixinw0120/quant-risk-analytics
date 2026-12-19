@@ -1,20 +1,20 @@
-# qra test/runtime image.
-# Build:  docker build -t qra:dev .
-# Test:   docker run --rm qra:dev
-# CLI:    docker run --rm qra:dev qra --help
+# Two images from one file:
+#   runtime  qra and its runtime dependencies only
+#   test     runtime plus the dev tools, tests/ and sql/; CI runs the suite in it (default target)
+#
+# docker build --target runtime -t qra:runtime .   then   docker run --rm qra:runtime qra --version
+# docker build --target test -t qra:test .         then   docker run --rm qra:test
 
-FROM  python:3.13-slim
-
-
-
+FROM python:3.13-slim AS runtime
 WORKDIR /app
+COPY pyproject.toml README.md ./
+COPY src/ src/
+RUN pip install --no-cache-dir .
+# CMD, not ENTRYPOINT: Compose and the docs call `qra <command>` explicitly.
+CMD ["qra", "--help"]
 
-COPY   src/ src/
-COPY pyproject.toml .
-COPY README.md .
+FROM runtime AS test
 RUN pip install --no-cache-dir ".[dev]"
-
-
-COPY tests/ tests
-
-CMD ["pytest","-q"]
+COPY sql/ sql/
+COPY tests/ tests/
+CMD ["pytest", "-q"]

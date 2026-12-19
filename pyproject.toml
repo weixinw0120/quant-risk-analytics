@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quant-risk-analytics"
-version = "0.12.0"
+dynamic = ["version"]
 description = "Reproducible ETF portfolio validation and risk analytics on PostgreSQL"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -24,6 +24,9 @@ dev = ["pytest>=8", "ruff>=0.5", "empyrical-reloaded>=0.5", "moto[s3]>=5.2.7"]
 
 [project.scripts]
 qra = "qra.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "qra.__version__" }  # the only place the version is written
 
 [tool.setuptools.packages.find]
 where = ["src"]
