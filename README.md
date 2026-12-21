@@ -44,6 +44,14 @@ docker build --target test -t qra:test .          # runtime + dev tools, tests/ 
 docker run --rm qra:test                          # the offline test suite, inside the container
 ```
 
+Released images are on the GitHub Container Registry, and pulling them needs no login:
+
+```powershell
+docker pull ghcr.io/weixinw0120/quant-risk-analytics:1.0.0       # or :latest
+docker run --rm ghcr.io/weixinw0120/quant-risk-analytics:1.0.0 qra --version
+docker run --rm ghcr.io/weixinw0120/quant-risk-analytics:1.0.0 qra demo
+```
+
 PostgreSQL is the source of truth: it enforces keys and constraints and takes the upserts. The Parquet copy under `lake/` is read-only and is not committed. Each export replaces only the year partitions it writes, so re-running it does not duplicate rows. File names are fixed and the same data produces byte-identical files, so `sync-s3` uploads only the years whose content changed.
 
 ## Daily schedule (Airflow)
@@ -139,7 +147,22 @@ CI (`.github/workflows/ci.yml`, GitHub Actions) has three jobs:
 
 - `test` starts a `postgres:16` service container and runs every test, including the database tests, on Python 3.12 and 3.13.
 - `image` builds the `test` stage and runs the offline suite inside the container, on every push.
-- `publish` runs only for version tags such as `v0.13.0`, after the other two. It builds the `runtime` stage, stops if the tag does not match `qra --version`, and pushes the image to the GitHub Container Registry under the version number and `latest`.
+- `publish` runs only for version tags such as `v1.0.0`, after the other two. It builds the `runtime` stage, stops if the tag does not match `qra --version`, and pushes the image to the GitHub Container Registry under the version number and `latest`.
+
+### Releases
+
+To release, change `__version__` in `src/qra/__init__.py`, push, wait for CI, then push the tag `v<version>`. `__init__.py` is the only place the version is written; `pyproject.toml` reads it from there.
+
+- **The image is tested on every push, not only at release time.** Before v0.13.0 nothing built the image in CI, and the image built from the repository failed 4 tests because `sql/` was not copied into it. The same tests passed locally and in the `test` job, so the problem would have shown up only at release time.
+- **The tag must match the package version.** If the version is not bumped, a tag such as `v0.14.0` stops `publish` before it logs in to the registry, so nothing is pushed.
+- **A released version is never pushed again.** A fix gets a new patch version (0.13.1, not a second 0.13.0). Anyone who already pulled the old image keeps it, so one version number must always mean one image.
+
+**Verification (2026-12-20).** After the `v0.13.0` tag, all three jobs succeeded. Logged out of ghcr.io, `docker pull ghcr.io/weixinw0120/quant-risk-analytics:0.13.0` worked, `qra --version` printed `qra 0.13.0`, and `qra demo` ended with a cumulative return of −1.00%, annualized volatility of 224.50% and a max drawdown of −10.00%.
+
+**Limitations.**
+- `publish` builds the `runtime` stage again instead of pushing the image that `image` tested. Both come from the same commit, but the base image `python:3.13-slim` and the dependency versions are resolved at build time, so the two can differ. Pushing the tested image by digest would close this gap.
+- Dependencies are not pinned; there is no lock file.
+- The image is built for linux/amd64 only, and the `qra` image runs as root.
 
 ## Methodology
 
@@ -292,3 +315,5 @@ sql/athena/
 - [x] Reject NaN prices in ingest; freshness check; S3 delete limit
 - [x] The DAG publishes the Parquet lake to S3 after `check` passes
 - [x] Refuse to sync a year file with fewer rows than its copy in S3 (`sync-s3 --refuse-shrink`)
+- [x] Build and test the Docker image in CI; publish it to GHCR on version tags
+- [ ] Publish the tested image by digest instead of rebuilding it; pin dependencies
